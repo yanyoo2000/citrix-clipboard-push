@@ -1,4 +1,5 @@
-
-# Node
-/node_modules
-/dist
+# Build outputs & local temp files
+/dist/
+*.tmp
+*.cscb
+config.ini

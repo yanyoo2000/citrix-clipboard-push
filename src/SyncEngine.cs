@@ -1,0 +1,776 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace CitrixSyncClipboard
+{
+    public sealed class SyncLogEventArgs : EventArgs
+    {
+        public string Level;
+        public string Message;
+        public DateTime Timestamp;
+
+        public SyncLogEventArgs(string level, string message)
+        {
+            Level = level;
+            Message = message;
+            Timestamp = DateTime.Now;
+        }
+    }
+
+    public static class NativeMethods
+    {
+        public const int WM_CLIPBOARDUPDATE = 0x031D;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NOTIFYICONIDENTIFIER
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uID;
+            public Guid guidItem;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+
+        [DllImport("kernel32.dll")]
+        public static extern bool AttachConsole(int dwProcessId);
+
+        public static bool IsTrayIconRegistered(NotifyIcon trayIcon)
+        {
+            if (trayIcon == null || !trayIcon.Visible)
+            {
+                return false;
+            }
+
+            try
+            {
+                BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                FieldInfo winField = typeof(NotifyIcon).GetField("window", flags);
+                FieldInfo idField = typeof(NotifyIcon).GetField("id", flags);
+                if (winField == null || idField == null)
+                {
+                    return true;
+                }
+
+                NativeWindow nw = winField.GetValue(trayIcon) as NativeWindow;
+                if (nw == null || nw.Handle == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                int uid = (int)idField.GetValue(trayIcon);
+                NOTIFYICONIDENTIFIER ident = new NOTIFYICONIDENTIFIER();
+                ident.cbSize = (uint)Marshal.SizeOf(typeof(NOTIFYICONIDENTIFIER));
+                ident.hWnd = nw.Handle;
+                ident.uID = (uint)uid;
+                RECT rect;
+                return Shell_NotifyIconGetRect(ref ident, out rect) >= 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public sealed class SyncEngine : IDisposable
+    {
+        private readonly Control uiControl;
+        private readonly System.Windows.Forms.Timer debounceTimer;
+        private readonly object writeLock = new object();
+
+        private AppConfig config;
+        private bool isRunning;
+        private bool clipboardListenerAdded;
+
+        // 发送端状态
+        private long lastSeq;
+        private PayloadType lastSentType;
+        private int lastSentLength = -1;
+        private uint lastSentCrc;
+        private byte[] pendingWriteBytes;
+        private string pendingWriteSummary;
+        private int writerScheduled;
+        private bool writeErrorShown;
+
+        // 接收端状态
+        private Thread pollThread;
+        private ManualResetEventSlim stopEvent;
+        private string lastPolledPath;
+        private long lastFileTicks = -1;
+        private long lastFileLength = -1;
+        private long lastAppliedSeq = -1;
+        private bool readErrorShown;
+
+        public event EventHandler<SyncLogEventArgs> LogEmitted;
+        public event EventHandler<string> LastSyncUpdated;
+
+        public SyncEngine(Control ownerControl)
+        {
+            uiControl = ownerControl;
+            debounceTimer = new System.Windows.Forms.Timer();
+            debounceTimer.Interval = 70;
+            debounceTimer.Tick += OnDebounceTick;
+        }
+
+        public bool IsRunning
+        {
+            get { return isRunning; }
+        }
+
+        public void Start(AppConfig cfg)
+        {
+            Stop(true);
+            config = cfg.Clone();
+
+            if (string.IsNullOrEmpty(config.SyncFile))
+            {
+                EmitLog("ERROR", "同步文件路径为空，无法启动");
+                return;
+            }
+
+            if (config.Mode == RunMode.Host)
+            {
+                StartHost();
+            }
+            else
+            {
+                StartCitrix();
+            }
+        }
+
+        public void Stop(bool silent)
+        {
+            bool wasRunning = isRunning;
+            isRunning = false;
+
+            debounceTimer.Stop();
+
+            if (clipboardListenerAdded)
+            {
+                try
+                {
+                    NativeMethods.RemoveClipboardFormatListener(uiControl.Handle);
+                }
+                catch
+                {
+                }
+                clipboardListenerAdded = false;
+            }
+
+            if (stopEvent != null)
+            {
+                stopEvent.Set();
+            }
+
+            if (pollThread != null)
+            {
+                try
+                {
+                    pollThread.Join(1200);
+                }
+                catch
+                {
+                }
+                pollThread = null;
+            }
+
+            if (stopEvent != null)
+            {
+                stopEvent.Dispose();
+                stopEvent = null;
+            }
+
+            if (wasRunning && !silent)
+            {
+                EmitLog("INFO", "同步服务已暂停");
+            }
+        }
+
+        public void HandleWindowMessage(ref Message m)
+        {
+            if (!isRunning || config == null || config.Mode != RunMode.Host)
+            {
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_CLIPBOARDUPDATE)
+            {
+                debounceTimer.Stop();
+                debounceTimer.Start();
+            }
+        }
+
+        private void StartHost()
+        {
+            writeErrorShown = false;
+            // 初始化指纹避免刚启动就盲目覆盖旧内容，启动后的新变化才写入
+            SnapshotCurrentClipboardFingerprint();
+
+            if (NativeMethods.AddClipboardFormatListener(uiControl.Handle))
+            {
+                clipboardListenerAdded = true;
+            }
+            else
+            {
+                EmitLog("ERROR", "注册 Windows 剪贴板监听失败，错误码: " + Marshal.GetLastWin32Error());
+            }
+
+            isRunning = true;
+            EmitLog("INFO", string.Format(
+                "发送端已启动 | 图片: {0} | 输出: {1}",
+                config.SyncImages ? "开启" : "关闭",
+                config.SyncFile));
+        }
+
+        private void StartCitrix()
+        {
+            if (!string.Equals(lastPolledPath, config.SyncFile, StringComparison.OrdinalIgnoreCase))
+            {
+                lastAppliedSeq = -1;
+                lastPolledPath = config.SyncFile;
+            }
+            lastFileTicks = -1;
+            lastFileLength = -1;
+            readErrorShown = false;
+
+            stopEvent = new ManualResetEventSlim(false);
+            isRunning = true;
+
+            pollThread = new Thread(CitrixPollLoop);
+            pollThread.IsBackground = true;
+            pollThread.Name = "CitrixSyncPollThread";
+            pollThread.Start();
+
+            EmitLog("INFO", string.Format(
+                "接收端已启动 | 轮询: {0}ms | 源文件: {1}",
+                config.PollMs,
+                config.SyncFile));
+        }
+
+        private void OnDebounceTick(object sender, EventArgs e)
+        {
+            debounceTimer.Stop();
+            if (!isRunning || config == null || config.Mode != RunMode.Host)
+            {
+                return;
+            }
+            CaptureAndQueueClipboard();
+        }
+
+        private void SnapshotCurrentClipboardFingerprint()
+        {
+            PayloadType type;
+            byte[] payload;
+            string summary;
+            if (TryReadClipboard(out type, out payload, out summary))
+            {
+                lastSentType = type;
+                lastSentLength = payload.Length;
+                lastSentCrc = SyncProtocol.ComputeCrc32(payload, 0, payload.Length);
+            }
+        }
+
+        private void CaptureAndQueueClipboard()
+        {
+            PayloadType type;
+            byte[] payload;
+            string summary;
+            bool isFileDrop;
+
+            if (!TryReadClipboardInternal(out type, out payload, out summary, out isFileDrop))
+            {
+                if (isFileDrop)
+                {
+                    EmitLog("INFO", "检测到文件复制（CF_HDROP），已跳过");
+                }
+                return;
+            }
+
+            if (payload.Length > SyncProtocol.MaxPayloadBytes)
+            {
+                EmitLog("WARN", string.Format("内容过大（{0}），超过 20 MB 上限，已跳过", FormatBytes(payload.Length)));
+                return;
+            }
+
+            uint crc = SyncProtocol.ComputeCrc32(payload, 0, payload.Length);
+            if (type == lastSentType &&
+                payload.Length == lastSentLength &&
+                crc == lastSentCrc &&
+                File.Exists(config.SyncFile))
+            {
+                return;
+            }
+
+            lastSentType = type;
+            lastSentLength = payload.Length;
+            lastSentCrc = crc;
+
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lastSeq = nowTicks > lastSeq ? nowTicks : lastSeq + 1;
+
+            byte[] packetBytes = SyncProtocol.Encode(type, lastSeq, payload);
+
+            lock (writeLock)
+            {
+                pendingWriteBytes = packetBytes;
+                pendingWriteSummary = summary;
+            }
+
+            if (Interlocked.CompareExchange(ref writerScheduled, 1, 0) == 0)
+            {
+                ThreadPool.QueueUserWorkItem(FlushPendingWrite);
+            }
+        }
+
+        private void FlushPendingWrite(object state)
+        {
+            try
+            {
+                while (true)
+                {
+                    byte[] dataToWrite;
+                    string summary;
+                    lock (writeLock)
+                    {
+                        dataToWrite = pendingWriteBytes;
+                        summary = pendingWriteSummary;
+                        pendingWriteBytes = null;
+                        pendingWriteSummary = null;
+                        if (dataToWrite == null)
+                        {
+                            Interlocked.Exchange(ref writerScheduled, 0);
+                            return;
+                        }
+                    }
+
+                    try
+                    {
+                        WritePacketAtomically(config.SyncFile, dataToWrite);
+                        if (writeErrorShown)
+                        {
+                            EmitLog("INFO", "文件写入已恢复正常");
+                            writeErrorShown = false;
+                        }
+                        EmitLog("INFO", "已同步 -> " + summary);
+                        NotifyLastSync("最近发送：" + DateTime.Now.ToString("HH:mm:ss") + " | " + summary);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!writeErrorShown)
+                        {
+                            EmitLog("ERROR", "写入同步文件失败: " + ex.Message);
+                            writeErrorShown = true;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                Interlocked.Exchange(ref writerScheduled, 0);
+            }
+        }
+
+        public static void WritePacketAtomically(string targetPath, byte[] bytes)
+        {
+            string dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            string tmpPath = targetPath + ".tmp";
+            File.WriteAllBytes(tmpPath, bytes);
+
+            Exception lastErr = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        File.Replace(tmpPath, targetPath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tmpPath, targetPath);
+                    }
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    lastErr = ex;
+                    Thread.Sleep(30);
+                }
+            }
+
+            // 极少数情况被云桌面短暂持锁，降级直接覆盖写并清理临时文件
+            try
+            {
+                File.Copy(tmpPath, targetPath, true);
+                try { File.Delete(tmpPath); } catch { }
+                return;
+            }
+            catch
+            {
+                try { File.Delete(tmpPath); } catch { }
+                if (lastErr != null)
+                {
+                    throw lastErr;
+                }
+                throw;
+            }
+        }
+
+        private bool TryReadClipboard(out PayloadType type, out byte[] payload, out string summary)
+        {
+            bool ignoredFileDrop;
+            return TryReadClipboardInternal(out type, out payload, out summary, out ignoredFileDrop);
+        }
+
+        private bool TryReadClipboardInternal(out PayloadType type, out byte[] payload, out string summary, out bool isFileDrop)
+        {
+            type = PayloadType.Text;
+            payload = null;
+            summary = null;
+            isFileDrop = false;
+
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    if (Clipboard.ContainsFileDropList())
+                    {
+                        isFileDrop = true;
+                        return false;
+                    }
+
+                    if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                    {
+                        string text = Clipboard.GetText(TextDataFormat.UnicodeText);
+                        if (!string.IsNullOrEmpty(text))
+                        {
+                            type = PayloadType.Text;
+                            payload = Encoding.UTF8.GetBytes(text);
+                            summary = BuildTextSummary(text, payload.Length);
+                            return true;
+                        }
+                    }
+
+                    if (config != null && config.SyncImages && Clipboard.ContainsImage())
+                    {
+                        byte[] pngBytes = ExtractClipboardPng(out summary);
+                        if (pngBytes != null && pngBytes.Length > 0)
+                        {
+                            type = PayloadType.ImagePng;
+                            payload = pngBytes;
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+                catch (ExternalException)
+                {
+                    Thread.Sleep(35);
+                }
+                catch (Exception ex)
+                {
+                    EmitLog("WARN", "读取剪贴板失败: " + ex.Message);
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        private static byte[] ExtractClipboardPng(out string summary)
+        {
+            summary = null;
+            // 优先直接拿原始 PNG 流以保留透明通道，拿不到再从 Image 编码为 PNG
+            if (Clipboard.ContainsData("PNG"))
+            {
+                object rawObj = Clipboard.GetData("PNG");
+                MemoryStream pngStream = rawObj as MemoryStream;
+                if (pngStream != null && pngStream.Length > 0)
+                {
+                    byte[] rawBytes = pngStream.ToArray();
+                    using (MemoryStream checkMs = new MemoryStream(rawBytes))
+                    using (Image img = Image.FromStream(checkMs))
+                    {
+                        summary = string.Format("图片 {0}x{1} ({2})", img.Width, img.Height, FormatBytes(rawBytes.Length));
+                    }
+                    return rawBytes;
+                }
+            }
+
+            using (Image img = Clipboard.GetImage())
+            {
+                if (img == null)
+                {
+                    return null;
+                }
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    img.Save(ms, ImageFormat.Png);
+                    byte[] bytes = ms.ToArray();
+                    summary = string.Format("图片 {0}x{1} ({2})", img.Width, img.Height, FormatBytes(bytes.Length));
+                    return bytes;
+                }
+            }
+        }
+
+        private void CitrixPollLoop()
+        {
+            while (stopEvent != null && !stopEvent.IsSet)
+            {
+                try
+                {
+                    PollOnce();
+                }
+                catch (Exception ex)
+                {
+                    if (!readErrorShown)
+                    {
+                        EmitLog("ERROR", "轮询异常: " + ex.Message);
+                        readErrorShown = true;
+                    }
+                }
+
+                if (stopEvent != null)
+                {
+                    stopEvent.Wait(config.PollMs);
+                }
+            }
+        }
+
+        private void PollOnce()
+        {
+            FileInfo fi = new FileInfo(config.SyncFile);
+            if (!fi.Exists)
+            {
+                if (!readErrorShown)
+                {
+                    EmitLog("WARN", "等待同步文件出现: " + config.SyncFile);
+                    readErrorShown = true;
+                }
+                return;
+            }
+
+            long ticks = fi.LastWriteTimeUtc.Ticks;
+            long len = fi.Length;
+
+            if (ticks == lastFileTicks && len == lastFileLength)
+            {
+                return;
+            }
+
+            SyncPacket packet = null;
+            string lastErr = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    byte[] raw = ReadAllBytesShared(config.SyncFile);
+                    if (SyncProtocol.TryDecode(raw, out packet, out lastErr))
+                    {
+                        break;
+                    }
+                }
+                catch (IOException ioEx)
+                {
+                    lastErr = ioEx.Message;
+                }
+                catch (UnauthorizedAccessException authEx)
+                {
+                    lastErr = authEx.Message;
+                }
+                Thread.Sleep(35);
+            }
+
+            if (packet == null)
+            {
+                if (!readErrorShown)
+                {
+                    EmitLog("WARN", "读取同步文件失败，将继续重试: " + (lastErr ?? "未知错误"));
+                    readErrorShown = true;
+                }
+                return;
+            }
+
+            if (readErrorShown)
+            {
+                EmitLog("INFO", "已恢复读取同步文件");
+                readErrorShown = false;
+            }
+
+            lastFileTicks = ticks;
+            lastFileLength = len;
+
+            if (packet.Seq == lastAppliedSeq)
+            {
+                return;
+            }
+
+            ApplyPacketToClipboard(packet);
+        }
+
+        public static byte[] ReadAllBytesShared(string path)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (fs.Length > SyncProtocol.HeaderSize + SyncProtocol.MaxPayloadBytes)
+                {
+                    throw new IOException("同步文件体积超出允许上限");
+                }
+                int count = (int)fs.Length;
+                byte[] buffer = new byte[count];
+                int offset = 0;
+                while (offset < count)
+                {
+                    int read = fs.Read(buffer, offset, count - offset);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+                    offset += read;
+                }
+                if (offset != count)
+                {
+                    Array.Resize(ref buffer, offset);
+                }
+                return buffer;
+            }
+        }
+
+        private void ApplyPacketToClipboard(SyncPacket packet)
+        {
+            if (uiControl.IsDisposed || !uiControl.IsHandleCreated)
+            {
+                return;
+            }
+
+            Exception applyErr = null;
+            string summary = null;
+
+            uiControl.Invoke((MethodInvoker)delegate
+            {
+                try
+                {
+                    if (packet.Type == PayloadType.Text)
+                    {
+                        string text = Encoding.UTF8.GetString(packet.Payload);
+                        Clipboard.SetDataObject(text, true, 5, 40);
+                        summary = BuildTextSummary(text, packet.Payload.Length);
+                    }
+                    else if (packet.Type == PayloadType.ImagePng)
+                    {
+                        using (MemoryStream readMs = new MemoryStream(packet.Payload))
+                        using (Image srcImg = Image.FromStream(readMs))
+                        using (Bitmap bmp = new Bitmap(srcImg))
+                        {
+                            DataObject data = new DataObject();
+                            data.SetImage(bmp);
+                            data.SetData("PNG", false, new MemoryStream(packet.Payload, false));
+                            Clipboard.SetDataObject(data, true, 5, 40);
+                            summary = string.Format("图片 {0}x{1} ({2})", bmp.Width, bmp.Height, FormatBytes(packet.Payload.Length));
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    applyErr = ex;
+                }
+            });
+
+            if (applyErr != null)
+            {
+                EmitLog("ERROR", "写入剪贴板失败: " + applyErr.Message);
+                return;
+            }
+
+            lastAppliedSeq = packet.Seq;
+            EmitLog("INFO", "已同步到剪贴板 <- " + summary);
+            NotifyLastSync("最近接收：" + DateTime.Now.ToString("HH:mm:ss") + " | " + summary);
+        }
+
+        private static string BuildTextSummary(string text, int byteCount)
+        {
+            string singleLine = text.Replace("\r", "").Replace("\n", "\\n");
+            if (singleLine.Length > 55)
+            {
+                singleLine = singleLine.Substring(0, 55) + "...";
+            }
+            return string.Format("文本 ({0}): {1}", FormatBytes(byteCount), singleLine);
+        }
+
+        public static string FormatBytes(int bytes)
+        {
+            if (bytes < 1024)
+            {
+                return bytes + " B";
+            }
+            if (bytes < 1024 * 1024)
+            {
+                return string.Format("{0:0.0} KB", bytes / 1024.0);
+            }
+            return string.Format("{0:0.00} MB", bytes / (1024.0 * 1024.0));
+        }
+
+        private void EmitLog(string level, string message)
+        {
+            EventHandler<SyncLogEventArgs> handler = LogEmitted;
+            if (handler != null)
+            {
+                handler(this, new SyncLogEventArgs(level, message));
+            }
+        }
+
+        private void NotifyLastSync(string text)
+        {
+            EventHandler<string> handler = LastSyncUpdated;
+            if (handler != null)
+            {
+                handler(this, text);
+            }
+        }
+
+        public void Dispose()
+        {
+            Stop(true);
+            debounceTimer.Dispose();
+        }
+    }
+}

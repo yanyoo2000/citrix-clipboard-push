@@ -1,159 +1,54 @@
 # citrix-sync-clipboard
 
-`citrix-sync-clipboard` 是一个用于 Citrix 场景的剪贴板桥接工具。它通过一个共享文本文件，在本地 Windows 机器和 Citrix 会话之间同步剪贴板文本。
+面向 **Windows 宿主机 → Citrix 云桌面** 的超轻原生单文件剪贴板同步工具（单向：宿主机写入、云桌面只读）。
 
-这个工具适合用于 Citrix 原生剪贴板不稳定、不可用、延迟高，或者被策略限制的场景。一端负责监听剪贴板并写入文件，另一端负责监听文件并把内容写回本地剪贴板。
+针对企业 Citrix 环境常见策略（原生剪贴板禁用、`\\Client\C$` 映射盘对云桌面只读、网络隔离、MCS 镜像更新重置），采用 **C# + 系统自带 .NET Framework 4.8** 零外部依赖构建，编译产物仅约 **43 KB**，免安装双击即用。
 
-## 工作原理
+## 核心特性
 
-项目现在包含两种运行方式：
+- **纯文本 + 截图（图片）同步**：支持 UTF-8 文本与 PNG 截图（保留透明通道与标准位图格式），原生检测 `CF_HDROP` 自动跳过文件复制。
+- **零轮询采集 + 超轻接收**：
+  - 宿主机发送端使用 Win32 `AddClipboardFormatListener` 事件驱动监听剪贴板（0 轮询、0 外部子进程），本地原子替换写入带 `CRC32` 校验的二进制信封文件（`.cscb`），杜绝读写撕裂。
+  - 云桌面接收端采用轻量 `stat`（`mtime + size`）轮询（默认 `200ms`，映射盘单次仅 ~2ms），仅在内容真正变化时读取并校验回写剪贴板。
+- **原生桌面 UI + 系统托盘常驻**：
+  - 顶部醒目**同步总开关**（开启/暂停），复制文本或截图即自动同步。
+  - **开机自动启动**开关（写入当前用户 `HKCU\...\Run`，带 `--hidden` 静默驻留托盘并自动运行，无需管理员权限）。
+  - 关闭窗口自动最小化到托盘（受限环境自动改为直接退出）；全量运行日志采用原生虚拟滚动并按级别着色显示；单实例互斥，再次启动自动唤醒已有窗口。
+- **真·单文件零配置分发**：配置文件 `config.ini` 与同步文件 `clipboard.cscb` 统一保存在 Windows 官方 `AppData\LocalLow\citrix-sync-clipboard\` 目录（兼容受限低完整性环境、不弄脏桌面、不限制 `.exe` 放置位置）。发给他人只需发送单个 `CitrixSyncClipboard.exe`，两端放入任意本地目录双击即自动识别角色并自动对齐同步路径。
 
-- CLI：继续保留原来的 `copy.js` / `paste.js`
-- Electron UI：一个原生 `index.html + 少量原生 JS` 的桌面壳，用来配置、启动、托盘常驻和看日志
+## 快速使用
 
-CLI 模式下包含两个核心脚本：
+### 1. 编译（宿主机）
 
-- `copy.js`：监听当前环境的剪贴板，把文本变化写入同步文件
-- `paste.js`：监听同步文件，把文件变化写回当前环境的剪贴板
-
-典型流程如下：
-
-1. 在产生新剪贴板内容的一侧运行 `copy.js`
-2. 将内容写入一个两边都能访问到的共享路径
-3. 在另一侧运行 `paste.js`，把文件变化同步回该侧的剪贴板
-
-仓库内自带的批处理脚本使用的是一组常见的 Citrix 路径映射：
-
-- `copy.bat` 写入 `C:\Users\Public\Documents\clipboard-sync\clipboard.txt`
-- `paste.bat` 读取 `\\Client\C$\Users\Public\Documents\clipboard-sync\clipboard.txt`
-
-## 运行要求
-
-- 建议使用 Node.js 16 或更高版本
-- 两边环境都需要能访问同一个同步文件路径
-- 适用于 Windows 与 Citrix 会话之间的文件路径映射场景
-
-## 安装
-
-```bash
-npm install
-```
-
-## Electron UI
-
-启动桌面版：
-
-```bash
-npm start
-```
-
-第一版 UI 提供这些能力：
-
-- 在 `Copy` / `Paste` 两种模式之间二选一
-- 配置 `SYNC_FILE` / `SOURCE_FILE`
-- 配置 `COPY_POLL_MS` / `PASTE_POLL_MS` / `HEARTBEAT_MS`
-- 统一启动/停止当前选中的模式
-- 托盘显示运行状态，关闭窗口后继续常驻
-- 查看最近 100 条日志
-- 开机自启动开关
-
-配置会保存在 Electron 的 `userData/config.json` 中。窗口关闭时不会退出进程，而是最小化到托盘。桌面版每次只运行一种模式，不支持在同一个进程里同时启动 `copy` 和 `paste`。
-
-## 使用方法
-
-### 启动写入端
-
-写入端负责监听剪贴板，并把文本内容写入同步文件。
-
-```bash
-node copy.js
-```
-
-也可以直接使用批处理脚本：
+系统自带 `.NET Framework 4.x` 编译器（`csc.exe`），无需安装 Node.js、Visual Studio 或任何 SDK，直接双击或运行：
 
 ```bat
-copy.bat
+build.bat
 ```
 
-### 启动读取端
+将在 `dist\CitrixSyncClipboard.exe` 生成单个绿色可执行文件。
 
-读取端负责监听同步文件，并把新内容写入当前环境的剪贴板。
+### 2. 使用与分发（只需单个 `.exe`）
 
-```bash
-node paste.js
-```
+发给同事或自用时，只需要分发 `dist\CitrixSyncClipboard.exe` 这 **1 个文件**：
 
-也可以直接使用批处理脚本：
+1. **发送端（本地电脑）**：将 `CitrixSyncClipboard.exe` 放到任意位置（桌面、下载、任意文件夹均可）直接双击运行
+   - 自动识别为「发送端」，配置与同步文件自动保存在 `%USERPROFILE%\AppData\LocalLow\citrix-sync-clipboard\`，不在程序旁边产生多余文件。
+   - 首次运行会自动尝试开启开机自启；若宿主机安全软件限制修改注册表或显示托盘，日志会明确提示（后台运行点最小化，手动自启可将快捷方式放入 `shell:startup`）。
+2. **接收端（云桌面）**：将 `CitrixSyncClipboard.exe` 放到云桌面本地任意位置（如桌面，无论何种方式传入均可；若从 `\\Client\C$` 映射盘获取，需先复制到本地再打开）双击运行
+   - 自动识别为「接收端」，自动扫描宿主机 `\\Client\C$\Users\*\AppData\LocalLow\citrix-sync-clipboard\clipboard.cscb` 并直接开始监听同步。
+   - 首次启动自动开启开机自启并支持最小化到系统托盘。
 
-```bat
-paste.bat
-```
+## 命令行参数
 
-通常是两边各运行一个脚本，共同组成完整的桥接链路。
+- `--hidden`：启动时隐藏主窗口，静默驻留系统托盘（开机自启默认使用）。
+- `--mode host` / `--mode citrix`：指定初始运行角色。
+- `--self-test`：运行内置端到端协议自检（文本/PNG 编解码、原子替换、截断与 CRC32 校验、路径映射），退出码 `0` 表示全部通过。
 
-### 打包桌面版
+## 项目结构
 
-产出当前平台目录包：
-
-```bash
-npm run dist:dir
-```
-
-打 Windows 安装包：
-
-```bash
-npm run dist:win
-```
-
-## 环境变量
-
-### `copy.js`
-
-- `SYNC_FILE`：写入剪贴板文本的目标文件路径
-- `COPY_POLL_MS`：轮询剪贴板的时间间隔，单位毫秒，最小值为 `50`
-
-默认值：
-
-- `SYNC_FILE=D:\clipboard.txt`
-- `COPY_POLL_MS=500`
-
-### `paste.js`
-
-- `SOURCE_FILE`：需要监听并读取的源文件路径
-- `PASTE_POLL_MS`：轮询文件变化的时间间隔，单位毫秒，最小值为 `50`
-- `HEARTBEAT_MS`：心跳日志输出间隔，单位毫秒，最小值为 `1000`
-
-默认值：
-
-- `SOURCE_FILE=\\Client\D$\clipboard.txt`
-- `PASTE_POLL_MS=500`
-- `HEARTBEAT_MS=5000`
-
-## 行为说明
-
-- 当前只同步文本剪贴板内容
-- 如果检测到剪贴板内容是文件路径列表，会主动跳过，不做同步
-- `copy.js` 会优先通过临时文件加重命名的方式写入；如果在 Windows 或 Citrix 环境下重命名失败，会降级为直接覆盖写入
-- `paste.js` 遇到 `EACCES`、`EPERM`、`EBUSY`、`ENOENT`、`ENOTFOUND` 这类临时读取错误时会持续重试
-
-## 示例
-
-本地机器：
-
-```bat
-set "SYNC_FILE=C:\Users\Public\Documents\clipboard-sync\clipboard.txt"
-node copy.js
-```
-
-Citrix 会话中：
-
-```bat
-set "SOURCE_FILE=\\Client\C$\Users\Public\Documents\clipboard-sync\clipboard.txt"
-node paste.js
-```
-
-## 限制
-
-- 目前只支持文本，不支持图片、富文本或二进制剪贴板内容
-- 两边必须能稳定访问同一个文件路径
-- 当前实现基于轮询，不是事件驱动，因此同步是“接近实时”而不是严格实时
+- [src/SyncProtocol.cs](src/SyncProtocol.cs)：`.cscb` 二进制信封协议（24 字节头 + CRC32）、`config.ini` 持久化、环境自动识别与开机自启注册表封装
+- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、PNG/文本读写、本地原子写入与云桌面 `stat` 轮询引擎
+- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 界面与系统托盘交互
+- [src/Program.cs](src/Program.cs)：入口、单实例唤醒（`EventWaitHandle`）与 `--self-test` 自检
+- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译
