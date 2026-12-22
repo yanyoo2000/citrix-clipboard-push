@@ -27,6 +27,9 @@ namespace CitrixSyncClipboard
     public static class NativeMethods
     {
         public const int WM_CLIPBOARDUPDATE = 0x031D;
+        public const int WM_SYSCOMMAND = 0x0112;
+        public const uint MF_SEPARATOR = 0x00000800;
+        public const uint MF_STRING = 0x00000000;
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool AddClipboardFormatListener(IntPtr hwnd);
@@ -42,6 +45,12 @@ namespace CitrixSyncClipboard
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool AppendMenu(IntPtr hMenu, uint uFlags, UIntPtr uIDNewItem, string lpNewItem);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NOTIFYICONIDENTIFIER
@@ -129,8 +138,6 @@ namespace CitrixSyncClipboard
         private Thread pollThread;
         private ManualResetEventSlim stopEvent;
         private string lastPolledPath;
-        private long lastFileTicks = -1;
-        private long lastFileLength = -1;
         private long lastAppliedSeq = -1;
         private bool readErrorShown;
 
@@ -236,6 +243,9 @@ namespace CitrixSyncClipboard
         private void StartHost()
         {
             writeErrorShown = false;
+            // 若同步文件尚不存在，先写入 24 字节初始化占位包，避免接收端命中 Citrix 30 秒 FileNotFound 负缓存
+            EnsureHostPlaceholderFile();
+
             // 初始化指纹避免刚启动就盲目覆盖旧内容，启动后的新变化才写入
             SnapshotCurrentClipboardFingerprint();
 
@@ -255,6 +265,23 @@ namespace CitrixSyncClipboard
                 config.SyncFile));
         }
 
+        private void EnsureHostPlaceholderFile()
+        {
+            try
+            {
+                if (!File.Exists(config.SyncFile))
+                {
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    lastSeq = nowTicks > lastSeq ? nowTicks : lastSeq + 1;
+                    byte[] initPacket = SyncProtocol.Encode(PayloadType.Init, lastSeq, new byte[0]);
+                    WritePacketAtomically(config.SyncFile, initPacket);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         private void StartCitrix()
         {
             if (!string.Equals(lastPolledPath, config.SyncFile, StringComparison.OrdinalIgnoreCase))
@@ -262,8 +289,6 @@ namespace CitrixSyncClipboard
                 lastAppliedSeq = -1;
                 lastPolledPath = config.SyncFile;
             }
-            lastFileTicks = -1;
-            lastFileLength = -1;
             readErrorShown = false;
 
             stopEvent = new ManualResetEventSlim(false);
@@ -578,36 +603,78 @@ namespace CitrixSyncClipboard
 
         private void PollOnce()
         {
-            FileInfo fi = new FileInfo(config.SyncFile);
-            if (!fi.Exists)
-            {
-                if (!readErrorShown)
-                {
-                    EmitLog("WARN", "等待同步文件出现: " + config.SyncFile);
-                    readErrorShown = true;
-                }
-                return;
-            }
-
-            long ticks = fi.LastWriteTimeUtc.Ticks;
-            long len = fi.Length;
-
-            if (ticks == lastFileTicks && len == lastFileLength)
-            {
-                return;
-            }
-
+            // 直接用 CreateFile (FileStream.Open) 穿透 Citrix/SMB 的 FileInfo 30 秒负缓存和属性缓存；
+            // 未变化时仅读取 24 字节头部，避免大图片重复传输。
             SyncPacket packet = null;
+            bool notFound = false;
+            bool unchanged = false;
             string lastErr = null;
+
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 try
                 {
-                    byte[] raw = ReadAllBytesShared(config.SyncFile);
-                    if (SyncProtocol.TryDecode(raw, out packet, out lastErr))
+                    using (FileStream fs = new FileStream(config.SyncFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
-                        break;
+                        byte[] header = new byte[SyncProtocol.HeaderSize];
+                        int headerRead = ReadExact(fs, header, 0, SyncProtocol.HeaderSize);
+                        if (headerRead < SyncProtocol.HeaderSize)
+                        {
+                            lastErr = "文件头不完整（可能正在写入中）";
+                        }
+                        else
+                        {
+                            PayloadType type;
+                            long seq;
+                            int payloadLen;
+                            uint expectedCrc;
+                            if (!SyncProtocol.TryParseHeader(header, headerRead, out type, out seq, out payloadLen, out expectedCrc, out lastErr))
+                            {
+                                // 头部校验失败则短重试
+                            }
+                            else if (seq == lastAppliedSeq)
+                            {
+                                unchanged = true;
+                                break;
+                            }
+                            else
+                            {
+                                byte[] payload = new byte[payloadLen];
+                                int bodyRead = payloadLen > 0 ? ReadExact(fs, payload, 0, payloadLen) : 0;
+                                if (bodyRead != payloadLen)
+                                {
+                                    lastErr = "文件内容不完整（可能正在写入中）";
+                                }
+                                else
+                                {
+                                    uint actualCrc = SyncProtocol.ComputeCrc32(payload, 0, payloadLen);
+                                    if (actualCrc != expectedCrc)
+                                    {
+                                        lastErr = "数据 CRC32 校验失败";
+                                    }
+                                    else
+                                    {
+                                        packet = new SyncPacket();
+                                        packet.Type = type;
+                                        packet.Seq = seq;
+                                        packet.Crc32 = expectedCrc;
+                                        packet.Payload = payload;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+                catch (FileNotFoundException)
+                {
+                    notFound = true;
+                    break;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    notFound = true;
+                    break;
                 }
                 catch (IOException ioEx)
                 {
@@ -617,7 +684,28 @@ namespace CitrixSyncClipboard
                 {
                     lastErr = authEx.Message;
                 }
+
                 Thread.Sleep(35);
+            }
+
+            if (notFound)
+            {
+                if (!readErrorShown)
+                {
+                    EmitLog("WARN", "等待同步文件出现: " + config.SyncFile);
+                    readErrorShown = true;
+                }
+                return;
+            }
+
+            if (unchanged)
+            {
+                if (readErrorShown)
+                {
+                    EmitLog("INFO", "已恢复读取同步文件");
+                    readErrorShown = false;
+                }
+                return;
             }
 
             if (packet == null)
@@ -632,19 +720,32 @@ namespace CitrixSyncClipboard
 
             if (readErrorShown)
             {
-                EmitLog("INFO", "已恢复读取同步文件");
+                EmitLog("INFO", "已连接到同步文件");
                 readErrorShown = false;
             }
 
-            lastFileTicks = ticks;
-            lastFileLength = len;
-
-            if (packet.Seq == lastAppliedSeq)
+            if (packet.Type == PayloadType.Init)
             {
+                lastAppliedSeq = packet.Seq;
                 return;
             }
 
             ApplyPacketToClipboard(packet);
+        }
+
+        private static int ReadExact(FileStream fs, byte[] buffer, int offset, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int read = fs.Read(buffer, offset + total, count - total);
+                if (read <= 0)
+                {
+                    break;
+                }
+                total += read;
+            }
+            return total;
         }
 
         public static byte[] ReadAllBytesShared(string path)

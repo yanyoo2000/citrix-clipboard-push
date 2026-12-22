@@ -15,6 +15,7 @@ namespace CitrixSyncClipboard
 
     public enum PayloadType : byte
     {
+        Init = 0,
         Text = 1,
         ImagePng = 2
     }
@@ -568,42 +569,76 @@ namespace CitrixSyncClipboard
             return buffer;
         }
 
-        public static bool TryDecode(byte[] raw, out SyncPacket packet, out string error)
+        public static bool TryParseHeader(
+            byte[] header,
+            int length,
+            out PayloadType type,
+            out long seq,
+            out int payloadLen,
+            out uint expectedCrc,
+            out string error)
         {
-            packet = null;
+            type = PayloadType.Init;
+            seq = 0;
+            payloadLen = 0;
+            expectedCrc = 0;
             error = null;
 
-            if (raw == null || raw.Length < HeaderSize)
+            if (header == null || length < HeaderSize)
             {
                 error = "文件头不完整";
                 return false;
             }
 
-            if (raw[0] != Magic[0] || raw[1] != Magic[1] || raw[2] != Magic[2] || raw[3] != Magic[3])
+            if (header[0] != Magic[0] || header[1] != Magic[1] || header[2] != Magic[2] || header[3] != Magic[3])
             {
                 error = "非有效的同步文件格式";
                 return false;
             }
 
-            byte version = raw[4];
+            byte version = header[4];
             if (version != CurrentVersion)
             {
                 error = "不支持的协议版本: " + version;
                 return false;
             }
 
-            byte typeByte = raw[5];
-            if (typeByte != (byte)PayloadType.Text && typeByte != (byte)PayloadType.ImagePng)
+            byte typeByte = header[5];
+            if (typeByte != (byte)PayloadType.Init &&
+                typeByte != (byte)PayloadType.Text &&
+                typeByte != (byte)PayloadType.ImagePng)
             {
                 error = "未知的数据类型: " + typeByte;
                 return false;
             }
 
-            long seq = ReadInt64LE(raw, 8);
-            int payloadLen = ReadInt32LE(raw, 16);
-            uint expectedCrc = ReadUInt32LE(raw, 20);
+            type = (PayloadType)typeByte;
+            seq = ReadInt64LE(header, 8);
+            payloadLen = ReadInt32LE(header, 16);
+            expectedCrc = ReadUInt32LE(header, 20);
 
-            if (payloadLen < 0 || payloadLen > MaxPayloadBytes || raw.Length != HeaderSize + payloadLen)
+            if (payloadLen < 0 || payloadLen > MaxPayloadBytes)
+            {
+                error = "报文长度超出范围";
+                return false;
+            }
+            return true;
+        }
+
+        public static bool TryDecode(byte[] raw, out SyncPacket packet, out string error)
+        {
+            packet = null;
+            PayloadType type;
+            long seq;
+            int payloadLen;
+            uint expectedCrc;
+
+            if (!TryParseHeader(raw, raw == null ? 0 : raw.Length, out type, out seq, out payloadLen, out expectedCrc, out error))
+            {
+                return false;
+            }
+
+            if (raw.Length != HeaderSize + payloadLen)
             {
                 error = "文件长度与报文头不匹配（可能正在写入中）";
                 return false;
@@ -623,7 +658,7 @@ namespace CitrixSyncClipboard
             }
 
             packet = new SyncPacket();
-            packet.Type = (PayloadType)typeByte;
+            packet.Type = type;
             packet.Seq = seq;
             packet.Crc32 = expectedCrc;
             packet.Payload = payload;

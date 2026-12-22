@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Reflection;
+using System.Text;
 using System.Windows.Forms;
 
 namespace CitrixSyncClipboard
@@ -32,6 +35,9 @@ namespace CitrixSyncClipboard
     {
         private const int LVM_GETTOPINDEX = 0x1027;
         private const int LVM_GETCOUNTPERPAGE = 0x1028;
+        private const int SYSMENU_ABOUT_ID = 0x1001;
+        private const string RepoUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard";
+        private const string IssuesUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard/issues";
 
         private sealed class LogEntry
         {
@@ -213,13 +219,20 @@ namespace CitrixSyncClipboard
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
-            root.Padding = new Padding(14);
+            root.Padding = new Padding(14, 14, 14, 6);
             root.ColumnCount = 1;
-            root.RowCount = 3;
+            root.RowCount = 4;
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            helpToolTip = new ToolTip();
+            helpToolTip.InitialDelay = 120;
+            helpToolTip.ReshowDelay = 60;
+            helpToolTip.AutoPopDelay = 12000;
+            helpToolTip.ShowAlways = true;
 
             // 1. 顶部状态与总开关卡片
             TableLayoutPanel headerCard = new TableLayoutPanel();
@@ -315,12 +328,6 @@ namespace CitrixSyncClipboard
 
             Color mutedTextColor = Color.FromArgb(100, 116, 139);
             Color labelColor = Color.FromArgb(71, 85, 105);
-
-            helpToolTip = new ToolTip();
-            helpToolTip.InitialDelay = 120;
-            helpToolTip.ReshowDelay = 60;
-            helpToolTip.AutoPopDelay = 12000;
-            helpToolTip.ShowAlways = true;
 
             // Row 0: 运行角色
             Label lblRole = new Label();
@@ -510,7 +517,7 @@ namespace CitrixSyncClipboard
             lblPollUnit.Text = "ms";
 
             Control pollHelp = CreateHelpIcon(
-                "仅做轻量文件元信息（stat）检测（约 2ms），\n文件内容发生变化时才读取并同步文本与图片。");
+                "仅读取同步文件前 24 字节头比对版本号（约 2ms），\n内容发生变化时才读取正文并同步文本与图片。");
 
             pnlCitrixOptions.Controls.Add(numPollMs);
             pnlCitrixOptions.Controls.Add(lblPollUnit);
@@ -641,6 +648,20 @@ namespace CitrixSyncClipboard
             logCard.Controls.Add(txtLogs, 0, 1);
             root.Controls.Add(logCard, 0, 2);
 
+            Label lblAbout = new Label();
+            lblAbout.AutoSize = true;
+            lblAbout.Anchor = AnchorStyles.Right;
+            lblAbout.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular);
+            lblAbout.ForeColor = Color.FromArgb(160, 174, 192);
+            lblAbout.Margin = new Padding(0, 4, 0, 0);
+            lblAbout.Cursor = Cursors.Hand;
+            lblAbout.Text = "关于";
+            lblAbout.MouseEnter += delegate { lblAbout.ForeColor = Color.FromArgb(37, 99, 235); };
+            lblAbout.MouseLeave += delegate { lblAbout.ForeColor = Color.FromArgb(160, 174, 192); };
+            lblAbout.Click += delegate { ShowAboutDialog(); };
+            helpToolTip.SetToolTip(lblAbout, "项目主页与问题反馈");
+            root.Controls.Add(lblAbout, 0, 3);
+
             Controls.Add(root);
 
             windowIcon = CreateStatusIcon(true);
@@ -680,6 +701,13 @@ namespace CitrixSyncClipboard
             menuAutoStartItem.CheckOnClick = false;
             menuAutoStartItem.Click += delegate { SetLaunchAtLogin(!StartupHelper.IsEnabled(), false); };
 
+            ToolStripMenuItem aboutItem = new ToolStripMenuItem("关于 / 反馈");
+            aboutItem.Click += delegate
+            {
+                RestoreWindow();
+                ShowAboutDialog();
+            };
+
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出程序");
             exitItem.Click += delegate
             {
@@ -693,6 +721,7 @@ namespace CitrixSyncClipboard
             menu.Items.Add(menuToggleItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(menuAutoStartItem);
+            menu.Items.Add(aboutItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
 
@@ -1481,8 +1510,30 @@ namespace CitrixSyncClipboard
             base.SetVisibleCore(value);
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                IntPtr sysMenu = NativeMethods.GetSystemMenu(Handle, false);
+                if (sysMenu != IntPtr.Zero)
+                {
+                    NativeMethods.AppendMenu(sysMenu, NativeMethods.MF_SEPARATOR, UIntPtr.Zero, string.Empty);
+                    NativeMethods.AppendMenu(sysMenu, NativeMethods.MF_STRING, new UIntPtr((uint)SYSMENU_ABOUT_ID), "关于 / 反馈...");
+                }
+            }
+            catch
+            {
+            }
+        }
+
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == NativeMethods.WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SYSMENU_ABOUT_ID)
+            {
+                ShowAboutDialog();
+                return;
+            }
             if (engine != null)
             {
                 engine.HandleWindowMessage(ref m);
@@ -1599,6 +1650,573 @@ namespace CitrixSyncClipboard
 
             helpToolTip.SetToolTip(badge, tipText);
             return badge;
+        }
+
+        private static string LoadEmbeddedUsageGuide()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream stream = asm.GetManifestResourceStream("CitrixSyncClipboard.UsageGuide.txt"))
+                {
+                    if (stream != null)
+                    {
+                        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                        {
+                            return reader.ReadToEnd();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return string.Empty;
+        }
+
+        private static bool IsNumberedItemLine(string trimmed)
+        {
+            int dotIdx = trimmed.IndexOf('.');
+            if (dotIdx <= 0 || dotIdx > 3 || dotIdx + 1 >= trimmed.Length || trimmed[dotIdx + 1] != ' ')
+            {
+                return false;
+            }
+            for (int i = 0; i < dotIdx; i++)
+            {
+                if (trimmed[i] < '0' || trimmed[i] > '9')
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private sealed class GuideSection
+        {
+            public string Title;
+            public List<string> Lines = new List<string>();
+        }
+
+        private static void ParseUsageGuide(string guideText, out List<string> introLines, out List<GuideSection> sections)
+        {
+            introLines = new List<string>();
+            sections = new List<GuideSection>();
+            if (string.IsNullOrEmpty(guideText))
+            {
+                return;
+            }
+
+            string[] rawLines = guideText.Replace("\r\n", "\n").Split('\n');
+            GuideSection current = null;
+
+            for (int i = 0; i < rawLines.Length; i++)
+            {
+                string raw = rawLines[i];
+                string trimmed = raw.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+                // 跳过纯文本装饰横线与头部重复标题
+                if (trimmed.Replace("=", string.Empty).Length == 0)
+                {
+                    continue;
+                }
+                if (i == 0 && trimmed.IndexOf("使用指南", StringComparison.Ordinal) >= 0)
+                {
+                    continue;
+                }
+
+                if (trimmed.StartsWith("【", StringComparison.Ordinal) && trimmed.EndsWith("】", StringComparison.Ordinal) && trimmed.Length > 2)
+                {
+                    current = new GuideSection();
+                    current.Title = trimmed.Substring(1, trimmed.Length - 2);
+                    sections.Add(current);
+                    continue;
+                }
+
+                if (current == null)
+                {
+                    introLines.Add(trimmed);
+                }
+                else
+                {
+                    // 合并纯文本折行产生的圆点续行（如 "- 本地电脑：...\n  平时点右上角..."）
+                    bool isContinuation = raw.Length >= 5
+                        && raw.StartsWith("     ", StringComparison.Ordinal)
+                        && !trimmed.StartsWith("- ", StringComparison.Ordinal)
+                        && !trimmed.StartsWith("（", StringComparison.Ordinal)
+                        && !trimmed.StartsWith("注：", StringComparison.Ordinal)
+                        && current.Lines.Count > 0
+                        && current.Lines[current.Lines.Count - 1].TrimStart().StartsWith("- ", StringComparison.Ordinal);
+
+                    if (isContinuation)
+                    {
+                        current.Lines[current.Lines.Count - 1] = current.Lines[current.Lines.Count - 1].TrimEnd() + trimmed;
+                    }
+                    else
+                    {
+                        current.Lines.Add(raw);
+                    }
+                }
+            }
+        }
+
+        private Form BuildAboutDialog()
+        {
+            List<string> introLines;
+            List<GuideSection> sections;
+            ParseUsageGuide(LoadEmbeddedUsageGuide(), out introLines, out sections);
+
+            Form dlg = new Form();
+            dlg.SuspendLayout();
+            dlg.Text = "关于与使用指南";
+            dlg.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+            dlg.BackColor = Color.FromArgb(245, 247, 250);
+            dlg.ForeColor = Color.FromArgb(30, 36, 48);
+            dlg.FormBorderStyle = FormBorderStyle.Sizable;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.ShowInTaskbar = false;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.Icon = windowIcon;
+
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(14, 14, 14, 12);
+            root.ColumnCount = 1;
+            root.RowCount = 3;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            // 1. 顶部项目简介与反馈卡片（固定）
+            TableLayoutPanel infoCard = new TableLayoutPanel();
+            infoCard.Dock = DockStyle.Fill;
+            infoCard.AutoSize = true;
+            infoCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            infoCard.BackColor = Color.White;
+            infoCard.BorderStyle = BorderStyle.FixedSingle;
+            infoCard.Padding = new Padding(16, 12, 16, 10);
+            infoCard.Margin = new Padding(0, 0, 0, 10);
+            infoCard.ColumnCount = 2;
+            infoCard.RowCount = 4;
+            infoCard.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            infoCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label lblTitle = new Label();
+            lblTitle.AutoSize = true;
+            lblTitle.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
+            lblTitle.Text = "Citrix 剪贴板同步";
+            lblTitle.Margin = new Padding(0, 0, 0, 4);
+            infoCard.Controls.Add(lblTitle, 0, 0);
+            infoCard.SetColumnSpan(lblTitle, 2);
+
+            Label lblIntro = new Label();
+            lblIntro.AutoSize = true;
+            lblIntro.ForeColor = Color.FromArgb(71, 85, 105);
+            lblIntro.Text = introLines.Count > 0
+                ? string.Join(Environment.NewLine, introLines.ToArray())
+                : "本地电脑与 Citrix 云桌面剪贴板同步工具（文本 / 截图）";
+            lblIntro.Margin = new Padding(0, 0, 0, 10);
+            infoCard.Controls.Add(lblIntro, 0, 1);
+            infoCard.SetColumnSpan(lblIntro, 2);
+
+            Label lblRepoKey = new Label();
+            lblRepoKey.AutoSize = true;
+            lblRepoKey.Anchor = AnchorStyles.Left;
+            lblRepoKey.ForeColor = Color.FromArgb(100, 116, 139);
+            lblRepoKey.Margin = new Padding(0, 2, 14, 5);
+            lblRepoKey.Text = "GitHub 仓库";
+
+            LinkLabel lnkRepo = new LinkLabel();
+            lnkRepo.AutoSize = true;
+            lnkRepo.Anchor = AnchorStyles.Left;
+            lnkRepo.LinkColor = Color.FromArgb(37, 99, 235);
+            lnkRepo.ActiveLinkColor = Color.FromArgb(29, 78, 216);
+            lnkRepo.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkRepo.Margin = new Padding(0, 2, 0, 5);
+            lnkRepo.Text = "github.com/yanyoo2000/citrix-sync-clipboard";
+            lnkRepo.LinkClicked += delegate { OpenExternalUrl(RepoUrl); };
+
+            infoCard.Controls.Add(lblRepoKey, 0, 2);
+            infoCard.Controls.Add(lnkRepo, 1, 2);
+
+            Label lblIssuesKey = new Label();
+            lblIssuesKey.AutoSize = true;
+            lblIssuesKey.Anchor = AnchorStyles.Left;
+            lblIssuesKey.ForeColor = Color.FromArgb(100, 116, 139);
+            lblIssuesKey.Margin = new Padding(0, 2, 14, 2);
+            lblIssuesKey.Text = "问题反馈";
+
+            LinkLabel lnkIssues = new LinkLabel();
+            lnkIssues.AutoSize = true;
+            lnkIssues.Anchor = AnchorStyles.Left;
+            lnkIssues.LinkColor = Color.FromArgb(37, 99, 235);
+            lnkIssues.ActiveLinkColor = Color.FromArgb(29, 78, 216);
+            lnkIssues.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkIssues.Margin = new Padding(0, 2, 0, 2);
+            lnkIssues.Text = "前往 GitHub Issues 提交问题或建议";
+            lnkIssues.LinkClicked += delegate { OpenExternalUrl(IssuesUrl); };
+
+            infoCard.Controls.Add(lblIssuesKey, 0, 3);
+            infoCard.Controls.Add(lnkIssues, 1, 3);
+
+            root.Controls.Add(infoCard, 0, 0);
+
+            // 2. 中部结构化分段卡片（按章节标签页清晰切换，每页一屏清爽可读，小窗口时自动滚动）
+            TableLayoutPanel guideCard = new TableLayoutPanel();
+            guideCard.Dock = DockStyle.Fill;
+            guideCard.BackColor = Color.White;
+            guideCard.BorderStyle = BorderStyle.FixedSingle;
+            guideCard.Padding = new Padding(0);
+            guideCard.Margin = new Padding(0, 0, 0, 10);
+            guideCard.ColumnCount = 1;
+            guideCard.RowCount = 2;
+            guideCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            guideCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            guideCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            FlowLayoutPanel tabBar = new FlowLayoutPanel();
+            tabBar.Dock = DockStyle.Fill;
+            tabBar.AutoSize = true;
+            tabBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            tabBar.WrapContents = false;
+            tabBar.BackColor = Color.FromArgb(248, 250, 252);
+            tabBar.Padding = new Padding(12, 0, 12, 0);
+            tabBar.Margin = new Padding(0);
+            tabBar.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                {
+                    pe.Graphics.DrawLine(borderPen, 0, tabBar.Height - 1, tabBar.Width, tabBar.Height - 1);
+                }
+            };
+
+            Panel pageHost = new Panel();
+            pageHost.Dock = DockStyle.Fill;
+            pageHost.BackColor = Color.White;
+            pageHost.Margin = new Padding(0);
+
+            Font tabFontRegular = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+            Font tabFontActive = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            Font itemTitleFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            Font bodyFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+            Font codeFont = new Font("Consolas", 8.5F, FontStyle.Regular);
+
+            List<Label> tabButtons = new List<Label>();
+            List<Panel> tabPages = new List<Panel>();
+            List<Action> wrapUpdaters = new List<Action>();
+            int activeTabIndex = 0;
+
+            Action<int> selectTab = delegate(int index)
+            {
+                if (index < 0 || index >= tabPages.Count)
+                {
+                    return;
+                }
+                activeTabIndex = index;
+                for (int i = 0; i < tabButtons.Count; i++)
+                {
+                    bool selected = (i == index);
+                    tabButtons[i].Font = selected ? tabFontActive : tabFontRegular;
+                    tabButtons[i].ForeColor = selected ? Color.FromArgb(29, 78, 216) : Color.FromArgb(100, 116, 139);
+                    tabButtons[i].Invalidate();
+                    tabPages[i].Visible = selected;
+                }
+                wrapUpdaters[index]();
+            };
+
+            for (int sIdx = 0; sIdx < sections.Count; sIdx++)
+            {
+                int capturedIdx = sIdx;
+                GuideSection sec = sections[sIdx];
+
+                Label tabBtn = new Label();
+                tabBtn.AutoSize = true;
+                tabBtn.Cursor = Cursors.Hand;
+                tabBtn.Padding = new Padding(8, 10, 8, 10);
+                tabBtn.Margin = new Padding(0, 0, 8, 0);
+                tabBtn.Text = sec.Title;
+                tabBtn.BackColor = Color.Transparent;
+                tabBtn.Click += delegate { selectTab(capturedIdx); };
+                tabBtn.MouseEnter += delegate
+                {
+                    if (activeTabIndex != capturedIdx)
+                    {
+                        tabBtn.ForeColor = Color.FromArgb(30, 41, 59);
+                    }
+                };
+                tabBtn.MouseLeave += delegate
+                {
+                    if (activeTabIndex != capturedIdx)
+                    {
+                        tabBtn.ForeColor = Color.FromArgb(100, 116, 139);
+                    }
+                };
+                tabBtn.Paint += delegate(object sender, PaintEventArgs pe)
+                {
+                    if (activeTabIndex == capturedIdx)
+                    {
+                        int barHeight = tabBtn.Height >= 48 ? 4 : 2;
+                        using (SolidBrush br = new SolidBrush(Color.FromArgb(37, 99, 235)))
+                        {
+                            pe.Graphics.FillRectangle(br, 6, tabBtn.Height - barHeight, tabBtn.Width - 12, barHeight);
+                        }
+                    }
+                };
+                tabBar.Controls.Add(tabBtn);
+                tabButtons.Add(tabBtn);
+
+                Panel scrollPanel = new Panel();
+                scrollPanel.Dock = DockStyle.Fill;
+                scrollPanel.AutoScroll = true;
+                scrollPanel.BackColor = Color.White;
+                scrollPanel.Padding = new Padding(16, 12, 16, 12);
+                scrollPanel.Visible = (sIdx == 0);
+
+                TableLayoutPanel body = new TableLayoutPanel();
+                body.AutoSize = true;
+                body.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                body.Location = new Point(16, 12);
+                body.Padding = new Padding(0, 0, 0, 14);
+                body.Margin = new Padding(0);
+                body.BackColor = Color.White;
+                body.ColumnCount = 1;
+                body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+                List<Label> pageWrapLabels = new List<Label>();
+                int rowIdx = 0;
+
+                for (int lIdx = 0; lIdx < sec.Lines.Count; lIdx++)
+                {
+                    string raw = sec.Lines[lIdx];
+                    string trimmed = raw.Trim();
+                    bool isIndented = raw.Length > 0 && (raw[0] == ' ' || raw[0] == '\t');
+                    bool isBullet = isIndented && trimmed.StartsWith("- ", StringComparison.Ordinal);
+                    bool isNumbered = !isIndented && IsNumberedItemLine(trimmed);
+                    bool isShortHeading = isNumbered && trimmed.Length <= 32 && (trimmed.EndsWith("：", StringComparison.Ordinal) || trimmed.EndsWith("？", StringComparison.Ordinal) || trimmed.EndsWith(":", StringComparison.Ordinal) || trimmed.EndsWith("?", StringComparison.Ordinal));
+                    bool isPathLine = isIndented && (trimmed.StartsWith("C:\\", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("\\\\Client\\", StringComparison.OrdinalIgnoreCase));
+                    bool isCalloutLine = !isIndented && !isNumbered && lIdx == sec.Lines.Count - 1 && lIdx > 0;
+
+                    if (isPathLine)
+                    {
+                        Panel codeBox = new Panel();
+                        codeBox.AutoSize = true;
+                        codeBox.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                        codeBox.BackColor = Color.FromArgb(241, 245, 249);
+                        codeBox.Padding = new Padding(10, 5, 10, 5);
+                        codeBox.Margin = new Padding(16, 4, 0, 6);
+
+                        Label codeLbl = new Label();
+                        codeLbl.AutoSize = true;
+                        codeLbl.Font = codeFont;
+                        codeLbl.ForeColor = Color.FromArgb(30, 64, 175);
+                        codeLbl.Text = trimmed;
+                        codeLbl.Location = new Point(10, 5);
+                        codeBox.Controls.Add(codeLbl);
+
+                        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                        body.Controls.Add(codeBox, 0, rowIdx++);
+                        pageWrapLabels.Add(codeLbl);
+                        continue;
+                    }
+
+                    if (isCalloutLine)
+                    {
+                        Panel callout = new Panel();
+                        callout.AutoSize = true;
+                        callout.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                        callout.BackColor = Color.FromArgb(239, 246, 255);
+                        callout.Padding = new Padding(12, 8, 12, 8);
+                        callout.Margin = new Padding(0, 12, 0, 2);
+
+                        Label calloutLbl = new Label();
+                        calloutLbl.AutoSize = true;
+                        calloutLbl.Font = bodyFont;
+                        calloutLbl.ForeColor = Color.FromArgb(30, 64, 175);
+                        calloutLbl.Text = trimmed;
+                        calloutLbl.Location = new Point(12, 8);
+                        callout.Controls.Add(calloutLbl);
+
+                        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                        body.Controls.Add(callout, 0, rowIdx++);
+                        pageWrapLabels.Add(calloutLbl);
+                        continue;
+                    }
+
+                    Label lineLbl = new Label();
+                    lineLbl.AutoSize = true;
+
+                    if (isShortHeading)
+                    {
+                        lineLbl.Font = itemTitleFont;
+                        lineLbl.ForeColor = Color.FromArgb(15, 23, 42);
+                        lineLbl.Margin = new Padding(0, rowIdx == 0 ? 0 : 12, 0, 3);
+                        lineLbl.Text = trimmed;
+                    }
+                    else if (isBullet)
+                    {
+                        lineLbl.Font = bodyFont;
+                        lineLbl.ForeColor = Color.FromArgb(51, 65, 85);
+                        lineLbl.Margin = new Padding(18, 3, 0, 2);
+                        lineLbl.Text = "• " + trimmed.Substring(2);
+                    }
+                    else if (isIndented)
+                    {
+                        lineLbl.Font = bodyFont;
+                        lineLbl.ForeColor = (trimmed.StartsWith("注：", StringComparison.Ordinal) || trimmed.StartsWith("（", StringComparison.Ordinal))
+                            ? Color.FromArgb(100, 116, 139)
+                            : Color.FromArgb(51, 65, 85);
+                        lineLbl.Margin = new Padding(18, 2, 0, 2);
+                        lineLbl.Text = trimmed;
+                    }
+                    else if (isNumbered)
+                    {
+                        lineLbl.Font = bodyFont;
+                        lineLbl.ForeColor = Color.FromArgb(15, 23, 42);
+                        lineLbl.Margin = new Padding(0, rowIdx == 0 ? 0 : 8, 0, 2);
+                        lineLbl.Text = trimmed;
+                    }
+                    else
+                    {
+                        lineLbl.Font = bodyFont;
+                        lineLbl.ForeColor = Color.FromArgb(51, 65, 85);
+                        lineLbl.Margin = new Padding(0, rowIdx == 0 ? 0 : 6, 0, 2);
+                        lineLbl.Text = trimmed;
+                    }
+
+                    body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                    body.Controls.Add(lineLbl, 0, rowIdx++);
+                    pageWrapLabels.Add(lineLbl);
+                }
+
+                body.RowCount = rowIdx;
+                scrollPanel.Controls.Add(body);
+                pageHost.Controls.Add(scrollPanel);
+                tabPages.Add(scrollPanel);
+
+                Action updater = delegate
+                {
+                    int padL = scrollPanel.Padding.Left;
+                    int padR = scrollPanel.Padding.Right;
+                    body.Location = new Point(padL, scrollPanel.Padding.Top);
+                    int innerWidth = scrollPanel.ClientSize.Width - padL - padR - 4;
+                    if (innerWidth < 200) innerWidth = 200;
+
+                    body.SuspendLayout();
+                    for (int i = 0; i < pageWrapLabels.Count; i++)
+                    {
+                        Label lb = pageWrapLabels[i];
+                        Control host = lb.Parent;
+                        if (host != null && host != body)
+                        {
+                            int boxMaxW = innerWidth - host.Margin.Left - host.Padding.Left - host.Padding.Right;
+                            if (boxMaxW < 160) boxMaxW = 160;
+                            lb.Location = new Point(host.Padding.Left, host.Padding.Top);
+                            lb.MaximumSize = new Size(boxMaxW, 0);
+                            host.MinimumSize = new Size(innerWidth - host.Margin.Left, 0);
+                        }
+                        else
+                        {
+                            int maxW = innerWidth - lb.Margin.Left;
+                            if (maxW < 160) maxW = 160;
+                            lb.MaximumSize = new Size(maxW, 0);
+                        }
+                    }
+                    body.ResumeLayout(true);
+                };
+
+                scrollPanel.SizeChanged += delegate { updater(); };
+                wrapUpdaters.Add(updater);
+            }
+
+            guideCard.Controls.Add(tabBar, 0, 0);
+            guideCard.Controls.Add(pageHost, 0, 1);
+            root.Controls.Add(guideCard, 0, 1);
+
+            // 3. 底部关闭按钮（固定）
+            Button btnClose = new Button();
+            btnClose.AutoSize = true;
+            btnClose.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            btnClose.Anchor = AnchorStyles.Right;
+            btnClose.Padding = new Padding(16, 5, 16, 5);
+            btnClose.Margin = new Padding(0);
+            btnClose.Text = "关闭";
+            btnClose.DialogResult = DialogResult.Cancel;
+            root.Controls.Add(btnClose, 0, 2);
+
+            Action updateIntroWrap = delegate
+            {
+                int introW = infoCard.ClientSize.Width - infoCard.Padding.Left - infoCard.Padding.Right - 4;
+                if (introW > 180)
+                {
+                    lblIntro.MaximumSize = new Size(introW, 0);
+                }
+            };
+            infoCard.SizeChanged += delegate { updateIntroWrap(); };
+
+            dlg.CancelButton = btnClose;
+            dlg.Controls.Add(root);
+            dlg.AutoScaleDimensions = new SizeF(96F, 96F);
+            dlg.AutoScaleMode = AutoScaleMode.Dpi;
+            dlg.ClientSize = new Size(620, 555);
+            dlg.MinimumSize = new Size(500, 420);
+            dlg.FormClosed += delegate
+            {
+                tabFontRegular.Dispose();
+                tabFontActive.Dispose();
+                itemTitleFont.Dispose();
+                bodyFont.Dispose();
+                codeFont.Dispose();
+            };
+            dlg.Shown += delegate
+            {
+                updateIntroWrap();
+                selectTab(0);
+            };
+            dlg.ResumeLayout(false);
+            dlg.PerformLayout();
+            updateIntroWrap();
+            if (tabPages.Count > 0)
+            {
+                selectTab(0);
+            }
+            return dlg;
+        }
+
+        private void ShowAboutDialog()
+        {
+            using (Form dlg = BuildAboutDialog())
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void OpenExternalUrl(string url)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(url);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch
+            {
+                try
+                {
+                    Clipboard.SetText(url);
+                    ShowHint("无法自动打开浏览器，已复制链接：" + url, false);
+                }
+                catch
+                {
+                }
+            }
         }
 
         private static Icon CreateStatusIcon(bool running)
