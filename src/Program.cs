@@ -26,8 +26,6 @@ namespace CitrixSyncClipboard
         {
             bool startHidden = false;
             bool runSelfTest = false;
-            RunMode? modeOverride = null;
-            string syncFileOverride = null;
 
             if (args != null)
             {
@@ -41,26 +39,6 @@ namespace CitrixSyncClipboard
                     else if (string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase))
                     {
                         runSelfTest = true;
-                    }
-                    else if (string.Equals(a, "--mode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                    {
-                        string next = args[++i];
-                        if (string.Equals(next, "host", StringComparison.OrdinalIgnoreCase))
-                        {
-                            modeOverride = RunMode.Host;
-                        }
-                        else if (string.Equals(next, "citrix", StringComparison.OrdinalIgnoreCase))
-                        {
-                            modeOverride = RunMode.Citrix;
-                        }
-                    }
-                    else if (string.Equals(a, "--sync-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                    {
-                        string nextPath = args[++i];
-                        if (!string.IsNullOrEmpty(nextPath))
-                        {
-                            syncFileOverride = nextPath.Trim();
-                        }
                     }
                 }
             }
@@ -102,23 +80,7 @@ namespace CitrixSyncClipboard
 
                 bool hadConfigFile = File.Exists(AppConfig.GetConfigPath());
                 AppConfig cfg = AppConfig.Load();
-                bool configUpdated = false;
-                if (modeOverride.HasValue && cfg.Mode != modeOverride.Value)
-                {
-                    cfg.Mode = modeOverride.Value;
-                    configUpdated = true;
-                    if (!hadConfigFile && string.IsNullOrEmpty(syncFileOverride))
-                    {
-                        cfg.SyncFile = AppConfig.GetDefaultSyncFile(cfg.Mode);
-                    }
-                }
-                if (!string.IsNullOrEmpty(syncFileOverride) &&
-                    !string.Equals(cfg.SyncFile, syncFileOverride, StringComparison.OrdinalIgnoreCase))
-                {
-                    cfg.SyncFile = syncFileOverride;
-                    configUpdated = true;
-                }
-                if (!hadConfigFile || configUpdated)
+                if (!hadConfigFile)
                 {
                     try { cfg.Save(); } catch { }
                 }
