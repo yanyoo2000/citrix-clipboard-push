@@ -76,6 +76,115 @@ namespace CitrixSyncClipboard
         [DllImport("kernel32.dll")]
         public static extern bool AttachConsole(int dwProcessId);
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(
+            IntPtr tokenHandle,
+            int tokenInformationClass,
+            IntPtr tokenInformation,
+            int tokenInformationLength,
+            out int returnLength);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);
+
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthority(IntPtr pSid, uint nSubAuthority);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SID_AND_ATTRIBUTES
+        {
+            public IntPtr Sid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_MANDATORY_LABEL
+        {
+            public SID_AND_ATTRIBUTES Label;
+        }
+
+        /// <summary>
+        /// 只读检测当前进程是否被降权到低完整性级别（Low IL, RID &lt; 0x2000）。
+        /// </summary>
+        public static bool IsLowIntegrityProcess()
+        {
+            const uint TOKEN_QUERY = 0x0008;
+            const int TokenIntegrityLevel = 25;
+            const int SECURITY_MANDATORY_MEDIUM_RID = 0x2000;
+
+            IntPtr hToken = IntPtr.Zero;
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out hToken))
+                {
+                    return false;
+                }
+
+                int needed = 0;
+                GetTokenInformation(hToken, TokenIntegrityLevel, IntPtr.Zero, 0, out needed);
+                if (needed <= 0)
+                {
+                    return false;
+                }
+
+                buffer = Marshal.AllocHGlobal(needed);
+                if (!GetTokenInformation(hToken, TokenIntegrityLevel, buffer, needed, out needed))
+                {
+                    return false;
+                }
+
+                TOKEN_MANDATORY_LABEL tml = (TOKEN_MANDATORY_LABEL)Marshal.PtrToStructure(buffer, typeof(TOKEN_MANDATORY_LABEL));
+                if (tml.Label.Sid == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                IntPtr countPtr = GetSidSubAuthorityCount(tml.Label.Sid);
+                if (countPtr == IntPtr.Zero)
+                {
+                    return false;
+                }
+                byte subCount = Marshal.ReadByte(countPtr);
+                if (subCount == 0)
+                {
+                    return false;
+                }
+
+                IntPtr ridPtr = GetSidSubAuthority(tml.Label.Sid, (uint)(subCount - 1));
+                if (ridPtr == IntPtr.Zero)
+                {
+                    return false;
+                }
+                int rid = Marshal.ReadInt32(ridPtr);
+                return rid < SECURITY_MANDATORY_MEDIUM_RID;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+                if (hToken != IntPtr.Zero)
+                {
+                    CloseHandle(hToken);
+                }
+            }
+        }
+
         public static bool IsTrayIconRegistered(NotifyIcon trayIcon)
         {
             if (trayIcon == null || !trayIcon.Visible)

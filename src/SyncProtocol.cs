@@ -450,8 +450,14 @@ namespace CitrixSyncClipboard
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string ValueName = "CitrixSyncClipboard";
+        public const string ShortcutFileName = "Citrix 剪贴板同步.lnk";
 
-        public static bool IsEnabled()
+        public static string GetStartupFolderPath()
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        }
+
+        public static bool IsRegistryEnabled()
         {
             try
             {
@@ -471,28 +477,137 @@ namespace CitrixSyncClipboard
             }
         }
 
+        public static bool HasStartupFolderShortcut()
+        {
+            try
+            {
+                string dir = GetStartupFolderPath();
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                {
+                    return false;
+                }
+                if (File.Exists(Path.Combine(dir, ShortcutFileName)))
+                {
+                    return true;
+                }
+                string[] files = Directory.GetFiles(dir, "*.lnk");
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string name = Path.GetFileName(files[i]);
+                    if (name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        public static bool IsEnabled()
+        {
+            return IsRegistryEnabled() || HasStartupFolderShortcut();
+        }
+
         public static void SetEnabled(bool enabled, string exePath)
         {
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+            if (enabled)
             {
-                if (key == null)
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
                 {
-                    throw new IOException("无法打开当前用户的开机启动注册表项");
-                }
-
-                if (enabled)
-                {
+                    if (key == null)
+                    {
+                        throw new IOException("无法打开当前用户的开机启动注册表项");
+                    }
                     string cmd = string.Format("\"{0}\" --hidden", exePath);
                     key.SetValue(ValueName, cmd, RegistryValueKind.String);
                 }
-                else
+                return;
+            }
+
+            if (IsRegistryEnabled())
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
                 {
-                    if (key.GetValue(ValueName) != null)
+                    if (key != null && key.GetValue(ValueName) != null)
                     {
                         key.DeleteValue(ValueName, false);
                     }
                 }
             }
+
+            if (HasStartupFolderShortcut())
+            {
+                string dir = GetStartupFolderPath();
+                string[] files = Directory.GetFiles(dir, "*.lnk");
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string name = Path.GetFileName(files[i]);
+                    if (string.Equals(name, ShortcutFileName, StringComparison.OrdinalIgnoreCase) ||
+                        name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        File.Delete(files[i]);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 在当前程序有写入权限的数据目录中生成配置好最小化启动的快捷方式文件，供用户复制粘贴到系统启动目录。
+        /// </summary>
+        public static string PrepareLocalShortcut(string exePath)
+        {
+            string dataDir = AppConfig.GetLocalLowAppDir();
+            Directory.CreateDirectory(dataDir);
+            string lnkPath = Path.Combine(dataDir, ShortcutFileName);
+
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null)
+            {
+                throw new InvalidOperationException("当前系统缺少快捷方式组件");
+            }
+
+            object shell = Activator.CreateInstance(shellType);
+            object shortcut = null;
+            try
+            {
+                shortcut = shellType.InvokeMember(
+                    "CreateShortcut",
+                    System.Reflection.BindingFlags.InvokeMethod,
+                    null,
+                    shell,
+                    new object[] { lnkPath });
+
+                Type scType = shortcut.GetType();
+                scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { exePath });
+                scType.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "--hidden" });
+                string workDir = Path.GetDirectoryName(exePath);
+                if (!string.IsNullOrEmpty(workDir))
+                {
+                    scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { workDir });
+                }
+                scType.InvokeMember("WindowStyle", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { 7 });
+                scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "Citrix 剪贴板同步" });
+                scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { exePath + ",0" });
+                scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+            }
+            finally
+            {
+                if (shortcut != null && Marshal.IsComObject(shortcut))
+                {
+                    Marshal.ReleaseComObject(shortcut);
+                }
+                if (shell != null && Marshal.IsComObject(shell))
+                {
+                    Marshal.ReleaseComObject(shell);
+                }
+            }
+
+            return lnkPath;
         }
     }
 

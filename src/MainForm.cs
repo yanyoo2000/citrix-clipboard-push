@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -12,22 +13,18 @@ namespace CitrixSyncClipboard
 {
     internal sealed class BufferedListView : ListView
     {
+        private const int LVM_SETEXTENDEDLISTVIEWSTYLE = 0x1036;
+        private const int LVS_EX_DOUBLEBUFFER = 0x00010000;
+
         public BufferedListView()
         {
-            SetStyle(
-                ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.EnableNotifyMessage,
-                true);
+            DoubleBuffered = true;
         }
 
-        protected override void OnNotifyMessage(Message m)
+        protected override void OnHandleCreated(EventArgs e)
         {
-            // 屏蔽背景擦除避免虚拟滚动刷新闪烁
-            if (m.Msg != 0x14)
-            {
-                base.OnNotifyMessage(m);
-            }
+            base.OnHandleCreated(e);
+            NativeMethods.SendMessage(Handle, LVM_SETEXTENDEDLISTVIEWSTYLE, (IntPtr)LVS_EX_DOUBLEBUFFER, (IntPtr)LVS_EX_DOUBLEBUFFER);
         }
     }
 
@@ -35,6 +32,7 @@ namespace CitrixSyncClipboard
     {
         private const int LVM_GETTOPINDEX = 0x1027;
         private const int LVM_GETCOUNTPERPAGE = 0x1028;
+        private const int LVM_SETITEMCOUNT = 0x102F;
         private const int SYSMENU_ABOUT_ID = 0x1001;
         private const string RepoUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard";
         private const string IssuesUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard/issues";
@@ -150,10 +148,14 @@ namespace CitrixSyncClipboard
                 }
             };
 
-            // 每 5 秒极轻检测 config.ini 是否在运行期间被误删，缺失则用当前配置自动恢复
+            // 每 5 秒极轻检测 config.ini 是否在运行期间被误删，并同步外部快捷方式自启状态
             configGuardTimer = new System.Windows.Forms.Timer();
             configGuardTimer.Interval = 5000;
-            configGuardTimer.Tick += delegate { EnsureConfigFileExists(true); };
+            configGuardTimer.Tick += delegate
+            {
+                EnsureConfigFileExists(true);
+                SyncAutoStartUiState();
+            };
             configGuardTimer.Start();
 
             // 等消息循环就绪后再启动同步引擎，确保 --hidden 静默启动与跨线程 Invoke 都安全
@@ -605,12 +607,28 @@ namespace CitrixSyncClipboard
             btnClearLogs.Text = "清空日志";
             btnClearLogs.Click += delegate
             {
-                logEntries.Clear();
                 hoveredLogIndex = -1;
                 helpToolTip.SetToolTip(txtLogs, string.Empty);
+                try
+                {
+                    txtLogs.SelectedIndices.Clear();
+                    if (txtLogs.IsHandleCreated && logEntries.Count > 0)
+                    {
+                        txtLogs.EnsureVisible(0);
+                    }
+                }
+                catch
+                {
+                }
+                logEntries.Clear();
                 txtLogs.VirtualListSize = 0;
-                txtLogs.Invalidate();
+                if (txtLogs.IsHandleCreated)
+                {
+                    // 发送不带 LVSICF_NOSCROLL 的 LVM_SETITEMCOUNT，彻底重置 SysListView32 内部滚动原点
+                    NativeMethods.SendMessage(txtLogs.Handle, LVM_SETITEMCOUNT, IntPtr.Zero, IntPtr.Zero);
+                }
                 UpdateLogColumnWidth();
+                txtLogs.Invalidate();
                 UpdateLogTitle();
             };
 
@@ -1012,17 +1030,15 @@ namespace CitrixSyncClipboard
             }
             catch (UnauthorizedAccessException ex)
             {
-                suppressUiEvents = true;
-                chkLaunchAtLogin.Checked = StartupHelper.IsEnabled();
-                suppressUiEvents = false;
+                SyncAutoStartUiState();
                 if (isFirstRunAttempt)
                 {
-                    AppendLog("WARN", "首次自动设置开机自启动失败：注册表写入被安全软件拦截，如需自启可按 Win+R 输入 shell:startup 手动放入快捷方式");
+                    AppendLog("WARN", "首次自动设置开机自启动被安全软件拦截；如需开启，请勾选上方「开机自动启动」按两步引导操作");
                 }
                 else
                 {
-                    ShowHint("注册表自启被安全软件拦截，可按 Win+R 输入 shell:startup 手动放快捷方式", true);
-                    AppendLog("ERROR", "设置开机自启动失败: " + ex.Message + "（可手动将快捷方式放入 shell:startup）");
+                    AppendLog("WARN", "安全软件限制了自动" + (enabled ? "开启" : "关闭") + "开机自启动（" + ex.Message + "），已打开手动引导窗口");
+                    ShowManualAutoStartDialog(enabled);
                 }
             }
             catch (Exception ex)
@@ -1298,6 +1314,11 @@ namespace CitrixSyncClipboard
             UpdateLogColumnWidth();
             UpdateLogTitle();
 
+            if (prevCount == 0 && txtLogs.IsHandleCreated)
+            {
+                txtLogs.Invalidate();
+            }
+
             if (stickToBottom && txtLogs.IsHandleCreated && logEntries.Count > 0)
             {
                 try
@@ -1508,6 +1529,31 @@ namespace CitrixSyncClipboard
                 return;
             }
             base.SetVisibleCore(value);
+        }
+
+        private void SyncAutoStartUiState()
+        {
+            if (IsDisposed || chkLaunchAtLogin == null)
+            {
+                return;
+            }
+            bool actual = StartupHelper.IsEnabled();
+            if (chkLaunchAtLogin.Checked != actual)
+            {
+                suppressUiEvents = true;
+                chkLaunchAtLogin.Checked = actual;
+                suppressUiEvents = false;
+            }
+            if (menuAutoStartItem != null && menuAutoStartItem.Checked != actual)
+            {
+                menuAutoStartItem.Checked = actual;
+            }
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            SyncAutoStartUiState();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -1834,6 +1880,29 @@ namespace CitrixSyncClipboard
             lblRepoKey.Margin = new Padding(0, 2, 14, 5);
             lblRepoKey.Text = "GitHub 仓库";
 
+            ToolTip dlgTip = new ToolTip();
+            dlgTip.InitialDelay = 120;
+            dlgTip.ReshowDelay = 60;
+            dlgTip.AutoPopDelay = 10000;
+            dlgTip.ShowAlways = true;
+
+            Label lblDialogHint = new Label();
+            lblDialogHint.AutoSize = false;
+            lblDialogHint.Height = 24;
+            lblDialogHint.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            lblDialogHint.TextAlign = ContentAlignment.MiddleLeft;
+            lblDialogHint.AutoEllipsis = true;
+            lblDialogHint.ForeColor = Color.FromArgb(22, 163, 74);
+            lblDialogHint.Margin = new Padding(0, 0, 12, 0);
+            lblDialogHint.Text = string.Empty;
+
+            Action<string, bool> showDialogHint = delegate(string msg, bool isErr)
+            {
+                lblDialogHint.ForeColor = isErr ? Color.FromArgb(220, 38, 38) : Color.FromArgb(22, 163, 74);
+                lblDialogHint.Text = msg;
+                dlgTip.SetToolTip(lblDialogHint, msg);
+            };
+
             LinkLabel lnkRepo = new LinkLabel();
             lnkRepo.AutoSize = true;
             lnkRepo.Anchor = AnchorStyles.Left;
@@ -1842,7 +1911,8 @@ namespace CitrixSyncClipboard
             lnkRepo.LinkBehavior = LinkBehavior.HoverUnderline;
             lnkRepo.Margin = new Padding(0, 2, 0, 5);
             lnkRepo.Text = "github.com/yanyoo2000/citrix-sync-clipboard";
-            lnkRepo.LinkClicked += delegate { OpenExternalUrl(RepoUrl); };
+            lnkRepo.LinkClicked += delegate { OpenExternalUrl(RepoUrl, showDialogHint); };
+            dlgTip.SetToolTip(lnkRepo, RepoUrl);
 
             infoCard.Controls.Add(lblRepoKey, 0, 2);
             infoCard.Controls.Add(lnkRepo, 1, 2);
@@ -1862,7 +1932,8 @@ namespace CitrixSyncClipboard
             lnkIssues.LinkBehavior = LinkBehavior.HoverUnderline;
             lnkIssues.Margin = new Padding(0, 2, 0, 2);
             lnkIssues.Text = "前往 GitHub Issues 提交问题或建议";
-            lnkIssues.LinkClicked += delegate { OpenExternalUrl(IssuesUrl); };
+            lnkIssues.LinkClicked += delegate { OpenExternalUrl(IssuesUrl, showDialogHint); };
+            dlgTip.SetToolTip(lnkIssues, IssuesUrl);
 
             infoCard.Controls.Add(lblIssuesKey, 0, 3);
             infoCard.Controls.Add(lnkIssues, 1, 3);
@@ -2140,7 +2211,19 @@ namespace CitrixSyncClipboard
             guideCard.Controls.Add(pageHost, 0, 1);
             root.Controls.Add(guideCard, 0, 1);
 
-            // 3. 底部关闭按钮（固定）
+            // 3. 底部提示与关闭按钮（固定）
+            TableLayoutPanel footerRow = new TableLayoutPanel();
+            footerRow.Dock = DockStyle.Top;
+            footerRow.AutoSize = true;
+            footerRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            footerRow.Margin = new Padding(0);
+            footerRow.Padding = new Padding(0);
+            footerRow.ColumnCount = 2;
+            footerRow.RowCount = 1;
+            footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footerRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
             Button btnClose = new Button();
             btnClose.AutoSize = true;
             btnClose.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -2149,7 +2232,10 @@ namespace CitrixSyncClipboard
             btnClose.Margin = new Padding(0);
             btnClose.Text = "关闭";
             btnClose.DialogResult = DialogResult.Cancel;
-            root.Controls.Add(btnClose, 0, 2);
+
+            footerRow.Controls.Add(lblDialogHint, 0, 0);
+            footerRow.Controls.Add(btnClose, 1, 0);
+            root.Controls.Add(footerRow, 0, 2);
 
             Action updateIntroWrap = delegate
             {
@@ -2169,6 +2255,7 @@ namespace CitrixSyncClipboard
             dlg.MinimumSize = new Size(500, 420);
             dlg.FormClosed += delegate
             {
+                dlgTip.Dispose();
                 tabFontRegular.Dispose();
                 tabFontActive.Dispose();
                 itemTitleFont.Dispose();
@@ -2198,8 +2285,335 @@ namespace CitrixSyncClipboard
             }
         }
 
-        private void OpenExternalUrl(string url)
+        private Form BuildManualAutoStartDialog(bool wantEnable)
         {
+            Form dlg = new Form();
+            dlg.SuspendLayout();
+            dlg.Text = wantEnable ? "设置开机自动启动" : "取消开机自动启动";
+            dlg.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+            dlg.BackColor = Color.FromArgb(245, 247, 250);
+            dlg.ForeColor = Color.FromArgb(30, 36, 48);
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.ShowInTaskbar = false;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.Icon = windowIcon;
+
+            Font stepTitleFont = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
+            Font btnFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            Font statusDoneFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            List<Label> wrapLabels = new List<Label>();
+
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(16, 14, 16, 12);
+            root.ColumnCount = 1;
+            root.RowCount = 4;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            Label lblIntro = new Label();
+            lblIntro.AutoSize = true;
+            lblIntro.ForeColor = Color.FromArgb(71, 85, 105);
+            lblIntro.Margin = new Padding(0, 0, 0, 10);
+            lblIntro.Text = wantEnable
+                ? "当前电脑的安全软件限制了程序自动设置开机自启，只需按下面 2 步复制粘贴即可："
+                : "当前电脑的安全软件限制了程序自动取消开机自启，请按下面 2 步移除快捷方式：";
+            wrapLabels.Add(lblIntro);
+            root.Controls.Add(lblIntro, 0, 0);
+
+            // 第 1 步卡片：一键复制 shell:startup
+            TableLayoutPanel step1Card = new TableLayoutPanel();
+            step1Card.Dock = DockStyle.Fill;
+            step1Card.AutoSize = true;
+            step1Card.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            step1Card.BackColor = Color.White;
+            step1Card.BorderStyle = BorderStyle.FixedSingle;
+            step1Card.Padding = new Padding(14, 12, 14, 12);
+            step1Card.Margin = new Padding(0, 0, 0, 10);
+            step1Card.ColumnCount = 1;
+            step1Card.RowCount = 3;
+            step1Card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            step1Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            step1Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            step1Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label lblStep1Title = new Label();
+            lblStep1Title.AutoSize = true;
+            lblStep1Title.Font = stepTitleFont;
+            lblStep1Title.ForeColor = Color.FromArgb(15, 23, 42);
+            lblStep1Title.Margin = new Padding(0, 0, 0, 4);
+            lblStep1Title.Text = "第 1 步：打开系统的「启动」文件夹";
+
+            Label lblStep1Desc = new Label();
+            lblStep1Desc.AutoSize = true;
+            lblStep1Desc.ForeColor = Color.FromArgb(71, 85, 105);
+            lblStep1Desc.Margin = new Padding(0, 0, 0, 10);
+            lblStep1Desc.Text = "点击下方按钮复制命令 → 按键盘 Win + R → 按 Ctrl + V 粘贴 → 按回车。";
+            wrapLabels.Add(lblStep1Desc);
+
+            FlowLayoutPanel step1ActionRow = new FlowLayoutPanel();
+            step1ActionRow.AutoSize = true;
+            step1ActionRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            step1ActionRow.WrapContents = false;
+            step1ActionRow.Margin = new Padding(0);
+
+            Button btnCopyCmd = new Button();
+            btnCopyCmd.AutoSize = true;
+            btnCopyCmd.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            btnCopyCmd.FlatStyle = FlatStyle.Flat;
+            btnCopyCmd.FlatAppearance.BorderSize = 0;
+            btnCopyCmd.BackColor = Color.FromArgb(37, 99, 235);
+            btnCopyCmd.ForeColor = Color.White;
+            btnCopyCmd.Font = btnFont;
+            btnCopyCmd.Cursor = Cursors.Hand;
+            btnCopyCmd.Padding = new Padding(12, 5, 12, 5);
+            btnCopyCmd.Margin = new Padding(0, 0, 10, 0);
+            btnCopyCmd.Text = "复制打开命令";
+
+            Label lblStep1Hint = new Label();
+            lblStep1Hint.AutoSize = true;
+            lblStep1Hint.Anchor = AnchorStyles.Left;
+            lblStep1Hint.ForeColor = Color.FromArgb(148, 163, 184);
+            lblStep1Hint.Margin = new Padding(0);
+            lblStep1Hint.Text = "将复制：shell:startup";
+
+            btnCopyCmd.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetText("shell:startup");
+                    lblStep1Hint.ForeColor = Color.FromArgb(22, 163, 74);
+                    lblStep1Hint.Text = "已复制！请按 Win + R → Ctrl + V → 回车";
+                }
+                catch (Exception ex)
+                {
+                    lblStep1Hint.ForeColor = Color.FromArgb(220, 38, 38);
+                    lblStep1Hint.Text = "复制失败：" + ex.Message;
+                }
+            };
+
+            step1ActionRow.Controls.Add(btnCopyCmd);
+            step1ActionRow.Controls.Add(lblStep1Hint);
+            step1Card.Controls.Add(lblStep1Title, 0, 0);
+            step1Card.Controls.Add(lblStep1Desc, 0, 1);
+            step1Card.Controls.Add(step1ActionRow, 0, 2);
+            root.Controls.Add(step1Card, 0, 1);
+
+            // 第 2 步卡片：一键复制生成好的快捷方式（或提示删除）
+            TableLayoutPanel step2Card = new TableLayoutPanel();
+            step2Card.Dock = DockStyle.Fill;
+            step2Card.AutoSize = true;
+            step2Card.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            step2Card.BackColor = Color.White;
+            step2Card.BorderStyle = BorderStyle.FixedSingle;
+            step2Card.Padding = new Padding(14, 12, 14, 12);
+            step2Card.Margin = new Padding(0, 0, 0, 10);
+            step2Card.ColumnCount = 1;
+            step2Card.RowCount = wantEnable ? 3 : 2;
+            step2Card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            step2Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            step2Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (wantEnable)
+            {
+                step2Card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
+
+            Label lblStep2Title = new Label();
+            lblStep2Title.AutoSize = true;
+            lblStep2Title.Font = stepTitleFont;
+            lblStep2Title.ForeColor = Color.FromArgb(15, 23, 42);
+            lblStep2Title.Margin = new Padding(0, 0, 0, 4);
+            lblStep2Title.Text = wantEnable ? "第 2 步：把快捷方式粘贴进去" : "第 2 步：删除快捷方式";
+
+            Label lblStep2Desc = new Label();
+            lblStep2Desc.AutoSize = true;
+            lblStep2Desc.ForeColor = Color.FromArgb(71, 85, 105);
+            lblStep2Desc.Margin = new Padding(0, 0, 0, wantEnable ? 10 : 2);
+            lblStep2Desc.Text = wantEnable
+                ? "点击下方按钮复制程序已准备好的快捷方式，切回刚才打开的「启动」文件夹空白处，按 Ctrl + V 粘贴即可。"
+                : "在刚才打开的「启动」文件夹中，找到「Citrix 剪贴板同步」并将其删除即可。";
+            wrapLabels.Add(lblStep2Desc);
+
+            step2Card.Controls.Add(lblStep2Title, 0, 0);
+            step2Card.Controls.Add(lblStep2Desc, 0, 1);
+
+            if (wantEnable)
+            {
+                FlowLayoutPanel step2ActionRow = new FlowLayoutPanel();
+                step2ActionRow.AutoSize = true;
+                step2ActionRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                step2ActionRow.WrapContents = false;
+                step2ActionRow.Margin = new Padding(0);
+
+                Button btnCopyShortcut = new Button();
+                btnCopyShortcut.AutoSize = true;
+                btnCopyShortcut.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                btnCopyShortcut.FlatStyle = FlatStyle.Flat;
+                btnCopyShortcut.FlatAppearance.BorderSize = 0;
+                btnCopyShortcut.BackColor = Color.FromArgb(37, 99, 235);
+                btnCopyShortcut.ForeColor = Color.White;
+                btnCopyShortcut.Font = btnFont;
+                btnCopyShortcut.Cursor = Cursors.Hand;
+                btnCopyShortcut.Padding = new Padding(12, 5, 12, 5);
+                btnCopyShortcut.Margin = new Padding(0, 0, 10, 0);
+                btnCopyShortcut.Text = "复制开机快捷方式";
+
+                Label lblStep2Hint = new Label();
+                lblStep2Hint.AutoSize = true;
+                lblStep2Hint.Anchor = AnchorStyles.Left;
+                lblStep2Hint.ForeColor = Color.FromArgb(148, 163, 184);
+                lblStep2Hint.Margin = new Padding(0);
+                lblStep2Hint.Text = "无需手动创建，已设好最小化启动";
+
+                btnCopyShortcut.Click += delegate
+                {
+                    try
+                    {
+                        string targetFile;
+                        try
+                        {
+                            targetFile = StartupHelper.PrepareLocalShortcut(Application.ExecutablePath);
+                        }
+                        catch
+                        {
+                            targetFile = Application.ExecutablePath;
+                        }
+
+                        StringCollection files = new StringCollection();
+                        files.Add(targetFile);
+                        Clipboard.SetFileDropList(files);
+                        lblStep2Hint.ForeColor = Color.FromArgb(22, 163, 74);
+                        lblStep2Hint.Text = "已复制！切回「启动」文件夹按 Ctrl + V 粘贴";
+                    }
+                    catch (Exception ex)
+                    {
+                        lblStep2Hint.ForeColor = Color.FromArgb(220, 38, 38);
+                        lblStep2Hint.Text = "复制失败：" + ex.Message;
+                    }
+                };
+
+                step2ActionRow.Controls.Add(btnCopyShortcut);
+                step2ActionRow.Controls.Add(lblStep2Hint);
+                step2Card.Controls.Add(step2ActionRow, 0, 2);
+            }
+
+            root.Controls.Add(step2Card, 0, 2);
+
+            // 底部实时检测状态与关闭按钮
+            TableLayoutPanel footerRow = new TableLayoutPanel();
+            footerRow.Dock = DockStyle.Bottom;
+            footerRow.AutoSize = true;
+            footerRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            footerRow.Margin = new Padding(0);
+            footerRow.Padding = new Padding(0);
+            footerRow.ColumnCount = 2;
+            footerRow.RowCount = 1;
+            footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footerRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label lblDetectStatus = new Label();
+            lblDetectStatus.AutoSize = false;
+            lblDetectStatus.Height = 24;
+            lblDetectStatus.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            lblDetectStatus.TextAlign = ContentAlignment.MiddleLeft;
+            lblDetectStatus.AutoEllipsis = true;
+            lblDetectStatus.ForeColor = Color.FromArgb(100, 116, 139);
+            lblDetectStatus.Margin = new Padding(0, 0, 12, 0);
+            lblDetectStatus.Text = wantEnable ? "等待粘贴到「启动」文件夹..." : "等待从「启动」文件夹删除...";
+
+            Button btnClose = new Button();
+            btnClose.AutoSize = true;
+            btnClose.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            btnClose.Anchor = AnchorStyles.Right;
+            btnClose.Padding = new Padding(16, 5, 16, 5);
+            btnClose.Margin = new Padding(0);
+            btnClose.Text = "关闭";
+            btnClose.DialogResult = DialogResult.Cancel;
+
+            footerRow.Controls.Add(lblDetectStatus, 0, 0);
+            footerRow.Controls.Add(btnClose, 1, 0);
+            root.Controls.Add(footerRow, 0, 3);
+
+            bool completedLogged = false;
+            System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer();
+            pollTimer.Interval = 800;
+            pollTimer.Tick += delegate
+            {
+                bool currentEnabled = StartupHelper.IsEnabled();
+                if (currentEnabled == wantEnable)
+                {
+                    lblDetectStatus.Font = statusDoneFont;
+                    lblDetectStatus.ForeColor = Color.FromArgb(22, 163, 74);
+                    lblDetectStatus.Text = wantEnable
+                        ? "已检测到快捷方式，开机自动启动已生效！"
+                        : "已移除快捷方式，开机自动启动已关闭！";
+                    btnClose.Text = "完成";
+                    SyncAutoStartUiState();
+                    if (!completedLogged)
+                    {
+                        completedLogged = true;
+                        AppendLog("INFO", wantEnable ? "已通过系统「启动」文件夹开启开机自动启动" : "已移除系统「启动」文件夹快捷方式，开机自启已关闭");
+                    }
+                }
+            };
+            pollTimer.Start();
+
+            Action updateWrapWidth = delegate
+            {
+                int w = root.ClientSize.Width - root.Padding.Left - root.Padding.Right - 4;
+                if (w < 260) w = 260;
+                lblIntro.MaximumSize = new Size(w, 0);
+                int cardInnerW = w - 34;
+                if (cardInnerW < 220) cardInnerW = 220;
+                for (int i = 1; i < wrapLabels.Count; i++)
+                {
+                    wrapLabels[i].MaximumSize = new Size(cardInnerW, 0);
+                }
+            };
+
+            dlg.CancelButton = btnClose;
+            dlg.Controls.Add(root);
+            dlg.AutoScaleDimensions = new SizeF(96F, 96F);
+            dlg.AutoScaleMode = AutoScaleMode.Dpi;
+            dlg.ClientSize = new Size(560, wantEnable ? 345 : 290);
+            dlg.Shown += delegate { updateWrapWidth(); };
+            dlg.FormClosed += delegate
+            {
+                pollTimer.Stop();
+                pollTimer.Dispose();
+                stepTitleFont.Dispose();
+                btnFont.Dispose();
+                statusDoneFont.Dispose();
+                SyncAutoStartUiState();
+            };
+            dlg.ResumeLayout(false);
+            dlg.PerformLayout();
+            updateWrapWidth();
+            return dlg;
+        }
+
+        private void ShowManualAutoStartDialog(bool wantEnable)
+        {
+            using (Form dlg = BuildManualAutoStartDialog(wantEnable))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void OpenExternalUrl(string url, Action<string, bool> notify)
+        {
+            if (NativeMethods.IsLowIntegrityProcess())
+            {
+                CopyUrlWithNotice(url, "受安全软件限制无法直开浏览器，已复制链接，请粘贴到浏览器打开", notify);
+                return;
+            }
+
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(url);
@@ -2208,13 +2622,29 @@ namespace CitrixSyncClipboard
             }
             catch
             {
-                try
+                CopyUrlWithNotice(url, "无法自动打开浏览器，已复制链接，请粘贴到浏览器打开", notify);
+            }
+        }
+
+        private void CopyUrlWithNotice(string url, string successMessage, Action<string, bool> notify)
+        {
+            try
+            {
+                Clipboard.SetText(url);
+                if (notify != null)
                 {
-                    Clipboard.SetText(url);
-                    ShowHint("无法自动打开浏览器，已复制链接：" + url, false);
+                    notify(successMessage, false);
                 }
-                catch
+                else
                 {
+                    ShowHint(successMessage, false);
+                }
+            }
+            catch
+            {
+                if (notify != null)
+                {
+                    notify("请手动访问：" + url, true);
                 }
             }
         }
