@@ -1,24 +1,26 @@
 # citrix-sync-clipboard
 
-面向 **Windows 宿主机 → Citrix 云桌面** 的超轻原生单文件剪贴板同步工具（单向：宿主机写入、云桌面只读）。
+面向 **本地电脑 → Citrix 云桌面** 的超轻原生单文件**单向**剪贴板同步工具。
 
-针对企业 Citrix 环境常见策略（原生剪贴板禁用、`\\Client\C$` 映射盘对云桌面只读、网络隔离、MCS 镜像更新重置），采用 **C# + 系统自带 .NET Framework 4.8** 零外部依赖构建，编译产物仅约 **43 KB**，免安装双击即用。
+> **重要说明（严格单向）**：本工具**仅支持从本地电脑单向同步至 Citrix 云桌面**（发送端本地写入、接收端只读读取），**不支持反向同步，不会也无法将云桌面内的任何内容带出到本地电脑**。全部数据仅通过本地磁盘与 Citrix 只读映射通道（`\\Client\C$`）传输，不经过任何外部网络或第三方服务器。
+
+针对企业 Citrix 环境常见策略（原生剪贴板禁用、`\\Client\C$` 映射盘对云桌面只读、网络隔离、MCS 镜像更新重置），采用 **C# + 系统自带 .NET Framework 4.8** 零外部依赖构建，编译产物仅约 **80 KB**，绿色免安装、双击即用。
 
 ## 核心特性
 
-- **纯文本 + 截图（图片）同步**：支持 UTF-8 文本与 PNG 截图（保留透明通道与标准位图格式），原生检测 `CF_HDROP` 自动跳过文件复制。
-- **零轮询采集 + 超轻接收**：
-  - 宿主机发送端使用 Win32 `AddClipboardFormatListener` 事件驱动监听剪贴板（0 轮询、0 外部子进程），本地原子替换写入带 `CRC32` 校验的二进制信封文件（`.cscb`），杜绝读写撕裂。
-  - 云桌面接收端采用轻量 `stat`（`mtime + size`）轮询（默认 `200ms`，映射盘单次仅 ~2ms），仅在内容真正变化时读取并校验回写剪贴板。
+- **严格单向 · 纯文本 + 截图（图片）同步**：默认始终同步 UTF-8 文本与 PNG 截图（保留透明通道与标准位图格式），原生检测 `CF_HDROP` 自动跳过文件复制，且云桌面端仅做只读监听。
+- **零轮询采集 + 低延迟接收**：
+  - 本地发送端使用 Win32 `AddClipboardFormatListener` 事件驱动监听剪贴板（0 轮询、0 外部子进程），启动即写入 24 字节初始化占位包，变更时通过本地原子替换写入带 `CRC32` 校验的二进制信封文件（`.cscb`），杜绝读写撕裂。
+  - 云桌面接收端直接打开映射文件仅读取前 24 字节头比对递增版本号 `Seq`（默认 `200ms`，穿透 Citrix 30 秒 `FileNotFound` 负缓存与属性缓存），仅在内容真正变化时读取正文并校验写回剪贴板。
 - **原生桌面 UI + 系统托盘常驻**：
-  - 顶部醒目**同步总开关**（开启/暂停），复制文本或截图即自动同步。
-  - **开机自动启动**开关（写入当前用户 `HKCU\...\Run`，带 `--hidden` 静默驻留托盘并自动运行，无需管理员权限）。
-  - 关闭窗口自动最小化到托盘（受限环境自动改为直接退出）；全量运行日志采用原生虚拟滚动并按级别着色显示；单实例互斥，再次启动自动唤醒已有窗口。
-- **真·单文件零配置分发**：配置文件 `config.ini` 与同步文件 `clipboard.cscb` 统一保存在 Windows 官方 `AppData\LocalLow\citrix-sync-clipboard\` 目录（兼容受限低完整性环境、不弄脏桌面、不限制 `.exe` 放置位置）。发给他人只需发送单个 `CitrixSyncClipboard.exe`，两端放入任意本地目录双击即自动识别角色并自动对齐同步路径。
+  - 顶部醒目**同步总开关**（开启/暂停），所有配置修改即时生效。
+  - **开机自动启动**：正常环境自动写入 `HKCU\...\Run` 静默驻留托盘；若本地电脑受安全软件低权限沙箱限制，勾选时自动弹出**两步傻瓜引导窗**（一键复制 `shell:startup` + 自动生成并复制最小化启动 `.lnk` 快捷方式 + 自动检测生效状态）。
+  - 关闭窗口自动最小化到托盘（受限环境自动改为直接退出防驻留幽灵进程）；全量运行日志采用原生双缓冲虚拟滚动并按级别着色显示；右下角内置「关于与使用指南」弹窗；单实例互斥，再次启动自动唤醒已有窗口。
+- **真·单文件零配置分发**：配置文件 `config.ini`（缺失自动恢复）与同步文件 `clipboard.cscb` 统一保存在 Windows 官方 `AppData\LocalLow\citrix-sync-clipboard\` 目录（兼容受限低完整性环境、不弄脏桌面、不限制 `.exe` 放置位置）。发给同事只需发送单个 `CitrixSyncClipboard.exe`，两端放入任意本地目录双击即自动识别角色并自动连通。
 
 ## 快速使用
 
-### 1. 编译（宿主机）
+### 1. 编译（本地电脑）
 
 系统自带 `.NET Framework 4.x` 编译器（`csc.exe`），无需安装 Node.js、Visual Studio 或任何 SDK，直接双击或运行：
 
@@ -26,18 +28,20 @@
 build.bat
 ```
 
-将在 `dist\CitrixSyncClipboard.exe` 生成单个绿色可执行文件。
+将在 `dist\CitrixSyncClipboard.exe` 生成单个绿色可执行文件（内置使用指南），并同步输出 `dist\使用指南.txt`。
 
 ### 2. 使用与分发（只需单个 `.exe`）
 
 发给同事或自用时，只需要分发 `dist\CitrixSyncClipboard.exe` 这 **1 个文件**：
 
-1. **发送端（本地电脑）**：将 `CitrixSyncClipboard.exe` 放到任意位置（桌面、下载、任意文件夹均可）直接双击运行
+1. **发送端（本地电脑）**：将 `CitrixSyncClipboard.exe` 放到任意本地目录双击运行
    - 自动识别为「发送端」，配置与同步文件自动保存在 `%USERPROFILE%\AppData\LocalLow\citrix-sync-clipboard\`，不在程序旁边产生多余文件。
-   - 首次运行会自动尝试开启开机自启；若宿主机安全软件限制修改注册表或显示托盘，日志会明确提示（后台运行点最小化，手动自启可将快捷方式放入 `shell:startup`）。
-2. **接收端（云桌面）**：将 `CitrixSyncClipboard.exe` 放到云桌面本地任意位置（如桌面，无论何种方式传入均可；若从 `\\Client\C$` 映射盘获取，需先复制到本地再打开）双击运行
-   - 自动识别为「接收端」，自动扫描宿主机 `\\Client\C$\Users\*\AppData\LocalLow\citrix-sync-clipboard\clipboard.cscb` 并直接开始监听同步。
-   - 首次启动自动开启开机自启并支持最小化到系统托盘。
+   - 首次运行会自动尝试开启开机自启；若本地安全软件限制修改注册表或显示托盘，后台运行点「最小化」即可，勾选「开机自动启动」可按两步引导完成配置。
+2. **接收端（云桌面）**：将 `CitrixSyncClipboard.exe` 复制到云桌面本地任意目录（如桌面；注意 `\\Client\C$` 映射盘禁止直接运行可执行文件，需先复制到云桌面本地）双击运行
+   - 自动识别为「接收端」，自动扫描本地映射路径 `\\Client\C$\Users\*\AppData\LocalLow\citrix-sync-clipboard\clipboard.cscb` 并开始只读监听。
+   - 首次启动自动开启开机自启，关闭窗口默认最小化到系统托盘。
+
+完成两步后，在本地电脑复制文本或截图，即可在云桌面直接粘贴（`Ctrl+V`）。同步仅限「本地 → 云桌面」单向生效，云桌面内容无法反向传出。
 
 ## 命令行参数
 
@@ -47,8 +51,9 @@ build.bat
 
 ## 项目结构
 
-- [src/SyncProtocol.cs](src/SyncProtocol.cs)：`.cscb` 二进制信封协议（24 字节头 + CRC32）、`config.ini` 持久化、环境自动识别与开机自启注册表封装
-- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、PNG/文本读写、本地原子写入与云桌面 `stat` 轮询引擎
-- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 界面与系统托盘交互
+- [src/SyncProtocol.cs](src/SyncProtocol.cs)：`.cscb` 二进制信封协议（24 字节头 + CRC32）、`config.ini` 持久化与缺失自动修复、环境自动识别、开机自启与 `.lnk` 快捷方式生成
+- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、PNG/文本读写、本地原子写入、24 字节头低延迟轮询引擎与进程完整性级别检测
+- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 界面、虚拟滚动彩色日志、系统托盘、「关于与使用指南」弹窗与开机自启引导窗
 - [src/Program.cs](src/Program.cs)：入口、单实例唤醒（`EventWaitHandle`）与 `--self-test` 自检
-- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译
+- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译并嵌入 [使用指南.txt](使用指南.txt)
+- [使用指南.txt](使用指南.txt)：面向终端用户的精简使用说明（同时编译嵌入程序内）

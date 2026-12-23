@@ -2201,7 +2201,7 @@ namespace CitrixSyncClipboard
             dlg.Controls.Add(root);
             dlg.AutoScaleDimensions = new SizeF(96F, 96F);
             dlg.AutoScaleMode = AutoScaleMode.Dpi;
-            dlg.ClientSize = new Size(620, 555);
+            dlg.ClientSize = new Size(640, 610);
             dlg.MinimumSize = new Size(500, 420);
             dlg.FormClosed += delegate
             {
