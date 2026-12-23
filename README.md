@@ -16,7 +16,7 @@
   - 顶部醒目**同步总开关**（开启/暂停），所有配置修改即时生效。
   - **开机自动启动**：正常环境自动写入 `HKCU\...\Run` 静默驻留托盘；若本地电脑受安全软件低权限沙箱限制，勾选时自动弹出**两步傻瓜引导窗**（一键复制 `shell:startup` + 自动生成并复制最小化启动 `.lnk` 快捷方式 + 自动检测生效状态）。
   - 关闭窗口自动最小化到托盘（受限环境自动改为直接退出防驻留幽灵进程）；全量运行日志采用原生双缓冲虚拟滚动并按级别着色显示；右下角内置「关于与使用指南」弹窗；单实例互斥，再次启动自动唤醒已有窗口。
-- **真·单文件零配置分发**：配置文件 `config.ini`（缺失自动恢复）与同步文件 `clipboard.cscb` 统一保存在 Windows 官方 `AppData\LocalLow\citrix-sync-clipboard\` 目录（兼容受限低完整性环境、不弄脏桌面、不限制 `.exe` 放置位置）。发给同事只需发送单个 `剪贴板传入云桌面.exe`，两端放入任意本地目录双击即自动识别角色并自动连通。
+- **真·单文件零配置分发**：配置文件 `config.ini`（缺失自动恢复）与同步文件 `clipboard.cscb` 统一保存在 Windows 官方 `AppData\LocalLow\citrix-sync-clipboard\` 目录（兼容受限低完整性环境、不弄脏桌面、不限制 `.exe` 放置位置）。发给同事只需发送单个 `citrix-clipboard-push-v1.0.0.exe`，两端放入任意本地目录双击即自动识别角色并自动连通。
 
 ## 快速使用
 
@@ -28,16 +28,16 @@
 build.bat
 ```
 
-将在 `dist\剪贴板传入云桌面.exe` 生成单个绿色可执行文件（内置使用指南与图标），并同步输出 `dist\使用指南.txt`。
+将在 `dist\citrix-clipboard-push-v1.0.0.exe` 生成单个绿色可执行文件（内置使用指南与图标），并同步输出 `dist\citrix-clipboard-push-guide.txt`。
 
 ### 2. 使用与分发（只需单个 `.exe`）
 
-发给同事或自用时，只需要分发 `dist\剪贴板传入云桌面.exe` 这 **1 个文件**：
+发给同事或自用时，只需要分发 `dist\citrix-clipboard-push-v1.0.0.exe` 这 **1 个文件**：
 
-1. **发送端（本地电脑）**：将 `剪贴板传入云桌面.exe` 放到任意本地目录双击运行
+1. **发送端（本地电脑）**：将 `citrix-clipboard-push-v1.0.0.exe` 放到任意本地目录双击运行
    - 自动识别为「发送端」，配置与同步文件自动保存在 `%USERPROFILE%\AppData\LocalLow\citrix-sync-clipboard\`，不在程序旁边产生多余文件。
    - 首次运行会自动尝试开启开机自启；若本地安全软件限制修改注册表或显示托盘，后台运行点「最小化」即可，勾选「开机自动启动」可按两步引导完成配置。
-2. **接收端（云桌面）**：将 `剪贴板传入云桌面.exe` 复制到云桌面本地任意目录（如桌面；注意 `\\Client\C$` 映射盘禁止直接运行可执行文件，需先复制到云桌面本地）双击运行
+2. **接收端（云桌面）**：将 `citrix-clipboard-push-v1.0.0.exe` 复制到云桌面本地任意目录（如桌面；注意 `\\Client\C$` 映射盘禁止直接运行可执行文件，需先复制到云桌面本地）双击运行
    - 自动识别为「接收端」，自动扫描本地映射路径 `\\Client\C$\Users\*\AppData\LocalLow\citrix-sync-clipboard\clipboard.cscb` 并开始只读监听。
    - 首次启动自动开启开机自启，关闭窗口默认最小化到系统托盘。
 
@@ -54,15 +54,15 @@ build.bat
 ```text
 citrix-clipboard-push/
 ├── src/
-│   ├── Program.cs               # 入口、程序集版本元数据、单实例唤醒与 --self-test 自检
-│   ├── MainForm.cs              # 主界面、虚拟滚动彩色日志、系统托盘与静默更新触发
-│   ├── AboutDialog.cs           # 「关于与使用指南」弹窗、手动检查更新与新版提示横幅
-│   ├── AutoStartGuideDialog.cs  # 低权限沙箱下的两步开机自启引导窗
-│   ├── SyncEngine.cs            # Win32 剪贴板监听、文本/图片/文件读写与低延迟轮询引擎
-│   ├── SyncProtocol.cs          # .cscb 信封协议（24 字节头 + CRC32）、配置与自启封装
-│   ├── UpdateChecker.cs         # 版本比对与 GitHub Releases 检查（支持系统代理与防限流回退）
-│   └── app.ico                  # 多尺寸高清应用图标（16~256 px）
-├── build.bat                    # 调用系统自带 csc.exe 一键编译并嵌入图标与使用指南
-├── 使用指南.txt                 # 终端用户精简使用说明（同时编译嵌入程序内）
-└── README.md                    # 项目说明文档
+│   ├── Program.cs                   # 入口、程序集版本元数据、单实例唤醒与 --self-test 自检
+│   ├── MainForm.cs                  # 主界面、虚拟滚动彩色日志、系统托盘与静默更新触发
+│   ├── AboutDialog.cs               # 「关于与使用指南」弹窗、手动检查更新与新版提示横幅
+│   ├── AutoStartGuideDialog.cs      # 低权限沙箱下的两步开机自启引导窗
+│   ├── SyncEngine.cs                # Win32 剪贴板监听、文本/图片/文件读写与低延迟轮询引擎
+│   ├── SyncProtocol.cs              # .cscb 信封协议（24 字节头 + CRC32）、配置与自启封装
+│   ├── UpdateChecker.cs             # 版本比对与 GitHub Releases 检查（支持系统代理与防限流回退）
+│   └── app.ico                      # 多尺寸高清应用图标（16~256 px）
+├── build.bat                        # 调用系统自带 csc.exe 一键编译并嵌入图标与使用指南
+├── citrix-clipboard-push-guide.txt  # 终端用户精简使用说明（同时编译嵌入程序内）
+└── README.md                        # 项目说明文档
 ```

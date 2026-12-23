@@ -488,6 +488,7 @@ namespace CitrixSyncClipboard
                 {
                     string name = Path.GetFileName(files[i]);
                     if (name.IndexOf("剪贴板传入云桌面", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        name.IndexOf("citrix-clipboard-push", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -542,6 +543,7 @@ namespace CitrixSyncClipboard
                     string name = Path.GetFileName(files[i]);
                     if (string.Equals(name, ShortcutFileName, StringComparison.OrdinalIgnoreCase) ||
                         name.IndexOf("剪贴板传入云桌面", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        name.IndexOf("citrix-clipboard-push", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
