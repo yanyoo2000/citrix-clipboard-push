@@ -33,7 +33,6 @@ namespace CitrixSyncClipboard
         public RunMode Mode;
         public string SyncFile;
         public bool Enabled;
-        public bool SyncImages;
         public int PollMs;
         public bool AutoStartInitialized;
 
@@ -45,7 +44,6 @@ namespace CitrixSyncClipboard
         private AppConfig(bool detectDefaults)
         {
             Enabled = true;
-            SyncImages = true;
             PollMs = 200;
             AutoStartInitialized = false;
             if (detectDefaults)
@@ -66,7 +64,6 @@ namespace CitrixSyncClipboard
             copy.Mode = Mode;
             copy.SyncFile = SyncFile;
             copy.Enabled = Enabled;
-            copy.SyncImages = SyncImages;
             copy.PollMs = PollMs;
             copy.AutoStartInitialized = AutoStartInitialized;
             return copy;
@@ -336,10 +333,6 @@ namespace CitrixSyncClipboard
                     {
                         cfg.Enabled = ParseBool(val, true);
                     }
-                    else if (string.Equals(key, "SyncImages", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cfg.SyncImages = ParseBool(val, true);
-                    }
                     else if (string.Equals(key, "PollMs", StringComparison.OrdinalIgnoreCase))
                     {
                         int parsed;
@@ -401,7 +394,6 @@ namespace CitrixSyncClipboard
             lines.Add("Mode=" + (Mode == RunMode.Citrix ? "Citrix" : "Host"));
             lines.Add("SyncFile=" + (SyncFile ?? string.Empty).Trim());
             lines.Add("Enabled=" + (Enabled ? "1" : "0"));
-            lines.Add("SyncImages=" + (SyncImages ? "1" : "0"));
             lines.Add("PollMs=" + ClampPollMs(PollMs).ToString());
             lines.Add("AutoStartInitialized=" + (AutoStartInitialized ? "1" : "0"));
 

@@ -368,10 +368,7 @@ namespace CitrixSyncClipboard
             }
 
             isRunning = true;
-            EmitLog("INFO", string.Format(
-                "发送端已启动 | 图片: {0} | 输出: {1}",
-                config.SyncImages ? "开启" : "关闭",
-                config.SyncFile));
+            EmitLog("INFO", "发送端已启动 | 输出: " + config.SyncFile);
         }
 
         private void EnsureHostPlaceholderFile()
@@ -623,7 +620,7 @@ namespace CitrixSyncClipboard
                         }
                     }
 
-                    if (config != null && config.SyncImages && Clipboard.ContainsImage())
+                    if (Clipboard.ContainsImage())
                     {
                         byte[] pngBytes = ExtractClipboardPng(out summary);
                         if (pngBytes != null && pngBytes.Length > 0)

@@ -89,12 +89,7 @@ namespace CitrixSyncClipboard
         private Label lblClientHint;
         private Button btnCopyClientPath;
 
-        // 宿主机专属选项
-        private Label lblHostOpt;
-        private FlowLayoutPanel pnlHostOptions;
-        private CheckBox chkSyncImages;
-
-        // 云桌面专属选项
+        // 接收端专属选项
         private Label lblCitrixOpt;
         private FlowLayoutPanel pnlCitrixOptions;
         private NumericUpDown numPollMs;
@@ -320,10 +315,10 @@ namespace CitrixSyncClipboard
             configCard.Padding = new Padding(16, 14, 16, 12);
             configCard.Margin = new Padding(0, 0, 0, 10);
             configCard.ColumnCount = 2;
-            configCard.RowCount = 7;
+            configCard.RowCount = 6;
             configCard.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             configCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            for (int r = 0; r < 7; r++)
+            for (int r = 0; r < 6; r++)
             {
                 configCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             }
@@ -455,37 +450,7 @@ namespace CitrixSyncClipboard
             pnlClientHintRow.Controls.Add(btnCopyClientPath, 1, 0);
             configCard.Controls.Add(pnlClientHintRow, 1, 2);
 
-            // Row 3: 宿主机专属选项（纯白底、同列严格左对齐）
-            lblHostOpt = new Label();
-            lblHostOpt.AutoSize = true;
-            lblHostOpt.Anchor = AnchorStyles.Left;
-            lblHostOpt.ForeColor = labelColor;
-            lblHostOpt.Margin = new Padding(0, 2, 16, 10);
-            lblHostOpt.Text = "同步选项";
-
-            pnlHostOptions = new FlowLayoutPanel();
-            pnlHostOptions.AutoSize = true;
-            pnlHostOptions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            pnlHostOptions.WrapContents = false;
-            pnlHostOptions.Anchor = AnchorStyles.Left;
-            pnlHostOptions.Margin = new Padding(0, 0, 0, 10);
-
-            chkSyncImages = new CheckBox();
-            chkSyncImages.AutoSize = true;
-            chkSyncImages.Anchor = AnchorStyles.Left;
-            chkSyncImages.Margin = new Padding(0, 0, 4, 0);
-            chkSyncImages.Text = "同步截图 / 图片";
-            chkSyncImages.CheckedChanged += OnSyncImagesChanged;
-
-            Control hostHelp = CreateHelpIcon(
-                "开启后同时同步剪贴板中的截图与图片（PNG）；\n复制后自动同步，自动跳过文件复制。");
-
-            pnlHostOptions.Controls.Add(chkSyncImages);
-            pnlHostOptions.Controls.Add(hostHelp);
-            configCard.Controls.Add(lblHostOpt, 0, 3);
-            configCard.Controls.Add(pnlHostOptions, 1, 3);
-
-            // Row 4: 云桌面专属选项（纯白底、同列严格左对齐）
+            // Row 3: 接收端专属选项（纯白底、同列严格左对齐）
             lblCitrixOpt = new Label();
             lblCitrixOpt.AutoSize = true;
             lblCitrixOpt.Anchor = AnchorStyles.Left;
@@ -524,10 +489,10 @@ namespace CitrixSyncClipboard
             pnlCitrixOptions.Controls.Add(numPollMs);
             pnlCitrixOptions.Controls.Add(lblPollUnit);
             pnlCitrixOptions.Controls.Add(pollHelp);
-            configCard.Controls.Add(lblCitrixOpt, 0, 4);
-            configCard.Controls.Add(pnlCitrixOptions, 1, 4);
+            configCard.Controls.Add(lblCitrixOpt, 0, 3);
+            configCard.Controls.Add(pnlCitrixOptions, 1, 3);
 
-            // Row 5: 系统启动（与上方同步选项严格同列左对齐）
+            // Row 4: 系统启动
             Label lblStartup = new Label();
             lblStartup.AutoSize = true;
             lblStartup.Anchor = AnchorStyles.Left;
@@ -555,17 +520,17 @@ namespace CitrixSyncClipboard
             startupRow.Controls.Add(chkLaunchAtLogin);
             startupRow.Controls.Add(startupHelp);
 
-            configCard.Controls.Add(lblStartup, 0, 5);
-            configCard.Controls.Add(startupRow, 1, 5);
+            configCard.Controls.Add(lblStartup, 0, 4);
+            configCard.Controls.Add(startupRow, 1, 4);
 
-            // Row 6: 按需显示的轻提示行（默认隐藏，不占空间）
+            // Row 5: 按需显示的轻提示行（默认隐藏，不占空间）
             lblSaveHint = new Label();
             lblSaveHint.AutoSize = true;
             lblSaveHint.Anchor = AnchorStyles.Left;
             lblSaveHint.ForeColor = mutedTextColor;
             lblSaveHint.Margin = new Padding(0, 8, 0, 0);
             lblSaveHint.Visible = false;
-            configCard.Controls.Add(lblSaveHint, 1, 6);
+            configCard.Controls.Add(lblSaveHint, 1, 5);
 
             root.Controls.Add(configCard, 0, 1);
 
@@ -770,7 +735,6 @@ namespace CitrixSyncClipboard
                 rbHost.Checked = config.Mode == RunMode.Host;
                 rbCitrix.Checked = config.Mode == RunMode.Citrix;
                 txtSyncFile.Text = config.SyncFile;
-                chkSyncImages.Checked = config.SyncImages;
                 numPollMs.Value = AppConfig.ClampPollMs(config.PollMs);
                 chkLaunchAtLogin.Checked = StartupHelper.IsEnabled();
             }
@@ -786,8 +750,6 @@ namespace CitrixSyncClipboard
         private void UpdateModePanelVisibility()
         {
             bool isHost = rbHost.Checked;
-            lblHostOpt.Visible = isHost;
-            pnlHostOptions.Visible = isHost;
             lblCitrixOpt.Visible = !isHost;
             pnlCitrixOptions.Visible = !isHost;
             pnlClientHintRow.Visible = isHost;
@@ -859,15 +821,6 @@ namespace CitrixSyncClipboard
                 e.SuppressKeyPress = true;
                 FlushPendingSettingsApply();
             }
-        }
-
-        private void OnSyncImagesChanged(object sender, EventArgs e)
-        {
-            if (suppressUiEvents)
-            {
-                return;
-            }
-            ApplySettingsFromUi(true);
         }
 
         private void OnPollMsChanged(object sender, EventArgs e)
@@ -1073,12 +1026,10 @@ namespace CitrixSyncClipboard
             }
 
             RunMode nextMode = rbHost.Checked ? RunMode.Host : RunMode.Citrix;
-            bool nextSyncImages = chkSyncImages.Checked;
             int nextPollMs = AppConfig.ClampPollMs((int)numPollMs.Value);
 
             bool changed = nextMode != config.Mode
                 || !string.Equals(syncPath, config.SyncFile, StringComparison.OrdinalIgnoreCase)
-                || nextSyncImages != config.SyncImages
                 || nextPollMs != config.PollMs;
 
             if (!changed)
@@ -1092,7 +1043,6 @@ namespace CitrixSyncClipboard
             }
             config.Mode = nextMode;
             config.SyncFile = syncPath;
-            config.SyncImages = nextSyncImages;
             config.PollMs = nextPollMs;
 
             try
