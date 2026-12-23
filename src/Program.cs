@@ -2,9 +2,17 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("剪贴板传入云桌面")]
+[assembly: AssemblyDescription("本地电脑向 Citrix 云桌面单向传入剪贴板工具")]
+[assembly: AssemblyProduct("剪贴板传入云桌面")]
+[assembly: AssemblyVersion(CitrixSyncClipboard.UpdateChecker.CurrentVersion + ".0")]
+[assembly: AssemblyFileVersion(CitrixSyncClipboard.UpdateChecker.CurrentVersion + ".0")]
+[assembly: AssemblyInformationalVersion(CitrixSyncClipboard.UpdateChecker.CurrentVersion)]
 
 namespace CitrixSyncClipboard
 {
@@ -243,7 +251,36 @@ namespace CitrixSyncClipboard
                     return 1;
                 }
 
-                Console.WriteLine("PASS: all self-tests succeeded (text, image PNG, file list, atomic replace, CRC/truncation guard, path mapping)");
+                // 5. 版本比较与 GitHub Release JSON 解析校验
+                if (UpdateChecker.CompareVersions("v1.10.0", "1.2.0") <= 0 ||
+                    UpdateChecker.CompareVersions("v1.0.0", "1.0.0") != 0 ||
+                    UpdateChecker.CompareVersions("0.9.9", "1.0.0") >= 0)
+                {
+                    Console.WriteLine("FAIL: version comparison mismatch");
+                    return 1;
+                }
+
+                string sampleReleaseJson = "{\"author\":{\"html_url\":\"https://github.com/other\"},\"tag_name\":\"v1.2.0\",\"html_url\":\"https://github.com/yanyoo2000/citrix-clipboard-push/releases/tag/v1.2.0\",\"body\":\"## 更新说明\\r\\n- 优化体验\\r\\n- 修复已知问题\"}";
+                UpdateCheckResult parsedRelease = UpdateChecker.ParseReleaseJson(sampleReleaseJson, "1.0.0");
+                if (!parsedRelease.Success || !parsedRelease.HasUpdate ||
+                    parsedRelease.LatestVersion != "1.2.0" ||
+                    parsedRelease.DownloadUrl != "https://github.com/yanyoo2000/citrix-clipboard-push/releases/tag/v1.2.0" ||
+                    parsedRelease.ReleaseNotes.IndexOf("优化体验", StringComparison.Ordinal) < 0)
+                {
+                    Console.WriteLine("FAIL: release json parse mismatch");
+                    return 1;
+                }
+
+                UpdateCheckResult parsedRedirect = UpdateChecker.ParseReleaseRedirectLocation(
+                    "https://github.com/yanyoo2000/citrix-clipboard-push/releases/tag/v1.3.0",
+                    "1.0.0");
+                if (!parsedRedirect.Success || !parsedRedirect.HasUpdate || parsedRedirect.LatestVersion != "1.3.0")
+                {
+                    Console.WriteLine("FAIL: release redirect parse mismatch");
+                    return 1;
+                }
+
+                Console.WriteLine("PASS: all self-tests succeeded (text, image PNG, file list, atomic replace, CRC/truncation guard, path mapping, update parser)");
                 return 0;
             }
             catch (Exception ex)

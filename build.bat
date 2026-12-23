@@ -24,6 +24,7 @@ echo Building executable ...
   /r:System.Drawing.dll ^
   /r:System.Windows.Forms.dll ^
   "%~dp0src\SyncProtocol.cs" ^
+  "%~dp0src\UpdateChecker.cs" ^
   "%~dp0src\SyncEngine.cs" ^
   "%~dp0src\MainForm.cs" ^
   "%~dp0src\Program.cs"

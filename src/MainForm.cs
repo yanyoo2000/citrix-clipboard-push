@@ -7,6 +7,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace CitrixSyncClipboard
@@ -109,6 +110,12 @@ namespace CitrixSyncClipboard
         private ToolStripMenuItem menuToggleItem;
         private ToolStripMenuItem menuAutoStartItem;
 
+        // 底部关于入口与版本更新提示
+        private Label lblAboutLink;
+        private Panel pnlAboutUpdateBadge;
+        private bool aboutAreaHovered;
+        private UpdateCheckResult latestUpdateResult;
+
         public MainForm(AppConfig initialConfig, bool startHiddenFlag)
         {
             config = initialConfig;
@@ -199,6 +206,64 @@ namespace CitrixSyncClipboard
                 if (!StartupHelper.IsEnabled())
                 {
                     SetLaunchAtLogin(true, true);
+                }
+            }
+
+            // 本地发送端启动后静默检查一次 GitHub Releases（不阻塞、不弹错；云桌面无外网跳过）
+            if (config.Mode == RunMode.Host)
+            {
+                StartSilentUpdateCheck();
+            }
+        }
+
+        private void StartSilentUpdateCheck()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Thread.Sleep(1800);
+                    if (IsDisposed)
+                    {
+                        return;
+                    }
+                    UpdateCheckResult res = UpdateChecker.CheckLatestRelease(6000);
+                    if (IsDisposed || !IsHandleCreated)
+                    {
+                        return;
+                    }
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (!IsDisposed && res != null && res.Success)
+                        {
+                            ApplyUpdateCheckResult(res);
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private void ApplyUpdateCheckResult(UpdateCheckResult res)
+        {
+            latestUpdateResult = res;
+            bool hasUpdate = res != null && res.Success && res.HasUpdate;
+            if (pnlAboutUpdateBadge != null && !pnlAboutUpdateBadge.IsDisposed)
+            {
+                pnlAboutUpdateBadge.Visible = hasUpdate;
+                pnlAboutUpdateBadge.Invalidate();
+            }
+            if (helpToolTip != null && lblAboutLink != null && !lblAboutLink.IsDisposed)
+            {
+                string tip = hasUpdate
+                    ? "发现新版本 v" + res.LatestVersion + "，点击查看更新"
+                    : "项目主页、使用指南与问题反馈";
+                helpToolTip.SetToolTip(lblAboutLink, tip);
+                if (pnlAboutUpdateBadge != null)
+                {
+                    helpToolTip.SetToolTip(pnlAboutUpdateBadge, tip);
                 }
             }
         }
@@ -631,19 +696,79 @@ namespace CitrixSyncClipboard
             logCard.Controls.Add(txtLogs, 0, 1);
             root.Controls.Add(logCard, 0, 2);
 
-            Label lblAbout = new Label();
-            lblAbout.AutoSize = true;
-            lblAbout.Anchor = AnchorStyles.Right;
-            lblAbout.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular);
-            lblAbout.ForeColor = Color.FromArgb(160, 174, 192);
-            lblAbout.Margin = new Padding(0, 4, 0, 0);
-            lblAbout.Cursor = Cursors.Hand;
-            lblAbout.Text = "关于";
-            lblAbout.MouseEnter += delegate { lblAbout.ForeColor = Color.FromArgb(37, 99, 235); };
-            lblAbout.MouseLeave += delegate { lblAbout.ForeColor = Color.FromArgb(160, 174, 192); };
-            lblAbout.Click += delegate { ShowAboutDialog(); };
-            helpToolTip.SetToolTip(lblAbout, "项目主页与问题反馈");
-            root.Controls.Add(lblAbout, 0, 3);
+            FlowLayoutPanel aboutRow = new FlowLayoutPanel();
+            aboutRow.AutoSize = true;
+            aboutRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            aboutRow.WrapContents = false;
+            aboutRow.Anchor = AnchorStyles.Right;
+            aboutRow.Margin = new Padding(0, 4, 0, 0);
+            aboutRow.Padding = new Padding(0);
+
+            Color aboutNormalColor = Color.FromArgb(160, 174, 192);
+            Color aboutHoverColor = Color.FromArgb(37, 99, 235);
+
+            lblAboutLink = new Label();
+            lblAboutLink.AutoSize = true;
+            lblAboutLink.Anchor = AnchorStyles.Left;
+            lblAboutLink.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular);
+            lblAboutLink.ForeColor = aboutNormalColor;
+            lblAboutLink.Margin = new Padding(0);
+            lblAboutLink.Cursor = Cursors.Hand;
+            lblAboutLink.Text = "关于";
+
+            pnlAboutUpdateBadge = new Panel();
+            pnlAboutUpdateBadge.Size = new Size(13, 13);
+            pnlAboutUpdateBadge.Anchor = AnchorStyles.Left;
+            pnlAboutUpdateBadge.Margin = new Padding(3, 1, 0, 0);
+            pnlAboutUpdateBadge.Cursor = Cursors.Hand;
+            pnlAboutUpdateBadge.BackColor = Color.Transparent;
+            pnlAboutUpdateBadge.Visible = false;
+            pnlAboutUpdateBadge.Paint += delegate(object sender, PaintEventArgs pe)
+            {
+                Graphics g = pe.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                int w = pnlAboutUpdateBadge.ClientSize.Width;
+                int h = pnlAboutUpdateBadge.ClientSize.Height;
+                int d = (w < h ? w : h) - 2;
+                if (d < 8) d = 8;
+                float penW = d >= 20 ? 1.8f : 1.1f;
+                RectangleF circle = new RectangleF((w - d) / 2f, (h - d) / 2f, d, d);
+                Color badgeColor = aboutAreaHovered ? aboutHoverColor : aboutNormalColor;
+
+                using (Pen pen = new Pen(badgeColor, penW))
+                using (SolidBrush textBrush = new SolidBrush(badgeColor))
+                using (Font exclFont = new Font("Microsoft YaHei UI", 7F, FontStyle.Bold))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawEllipse(pen, circle);
+                    g.DrawString("!", exclFont, textBrush, circle, sf);
+                }
+            };
+
+            Action<bool> setAboutHover = delegate(bool hovered)
+            {
+                aboutAreaHovered = hovered;
+                lblAboutLink.ForeColor = hovered ? aboutHoverColor : aboutNormalColor;
+                pnlAboutUpdateBadge.Invalidate();
+            };
+
+            lblAboutLink.MouseEnter += delegate { setAboutHover(true); };
+            lblAboutLink.MouseLeave += delegate { setAboutHover(false); };
+            lblAboutLink.Click += delegate { ShowAboutDialog(); };
+            pnlAboutUpdateBadge.MouseEnter += delegate { setAboutHover(true); };
+            pnlAboutUpdateBadge.MouseLeave += delegate { setAboutHover(false); };
+            pnlAboutUpdateBadge.Click += delegate { ShowAboutDialog(); };
+
+            helpToolTip.SetToolTip(lblAboutLink, "项目主页、使用指南与问题反馈");
+            helpToolTip.SetToolTip(pnlAboutUpdateBadge, "发现新版本，点击查看更新");
+
+            aboutRow.Controls.Add(lblAboutLink);
+            aboutRow.Controls.Add(pnlAboutUpdateBadge);
+            root.Controls.Add(aboutRow, 0, 3);
 
             Controls.Add(root);
 
@@ -1801,7 +1926,7 @@ namespace CitrixSyncClipboard
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            // 1. 顶部项目简介与反馈卡片（固定）
+            // 1. 顶部项目简介、版本检查与反馈卡片（固定）
             TableLayoutPanel infoCard = new TableLayoutPanel();
             infoCard.Dock = DockStyle.Fill;
             infoCard.AutoSize = true;
@@ -1811,21 +1936,87 @@ namespace CitrixSyncClipboard
             infoCard.Padding = new Padding(16, 12, 16, 10);
             infoCard.Margin = new Padding(0, 0, 0, 10);
             infoCard.ColumnCount = 2;
-            infoCard.RowCount = 4;
+            infoCard.RowCount = 5;
             infoCard.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             infoCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            infoCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            TableLayoutPanel titleBar = new TableLayoutPanel();
+            titleBar.Dock = DockStyle.Fill;
+            titleBar.AutoSize = true;
+            titleBar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            titleBar.Margin = new Padding(0, 0, 0, 4);
+            titleBar.Padding = new Padding(0);
+            titleBar.ColumnCount = 2;
+            titleBar.RowCount = 1;
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            titleBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            FlowLayoutPanel titleLeft = new FlowLayoutPanel();
+            titleLeft.AutoSize = true;
+            titleLeft.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            titleLeft.WrapContents = false;
+            titleLeft.Margin = new Padding(0);
+            titleLeft.Padding = new Padding(0);
+
+            Font titleFont = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
+            Font verFont = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular);
+            Font bannerTitleFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
 
             Label lblTitle = new Label();
             lblTitle.AutoSize = true;
-            lblTitle.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
+            lblTitle.Font = titleFont;
             lblTitle.Text = "剪贴板传入云桌面";
-            lblTitle.Margin = new Padding(0, 0, 0, 4);
-            infoCard.Controls.Add(lblTitle, 0, 0);
-            infoCard.SetColumnSpan(lblTitle, 2);
+            lblTitle.Margin = new Padding(0, 0, 8, 0);
+
+            Label lblVersion = new Label();
+            lblVersion.AutoSize = true;
+            lblVersion.Font = verFont;
+            lblVersion.ForeColor = Color.FromArgb(100, 116, 139);
+            lblVersion.BackColor = Color.FromArgb(241, 245, 249);
+            lblVersion.Padding = new Padding(5, 1, 5, 1);
+            lblVersion.Margin = new Padding(0, 4, 0, 0);
+            lblVersion.Text = "v" + UpdateChecker.CurrentVersion;
+
+            titleLeft.Controls.Add(lblTitle);
+            titleLeft.Controls.Add(lblVersion);
+
+            FlowLayoutPanel titleRight = new FlowLayoutPanel();
+            titleRight.AutoSize = true;
+            titleRight.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            titleRight.WrapContents = false;
+            titleRight.Anchor = AnchorStyles.Right;
+            titleRight.Margin = new Padding(8, 3, 0, 0);
+            titleRight.Padding = new Padding(0);
+
+            Label lblCheckStatus = new Label();
+            lblCheckStatus.AutoSize = true;
+            lblCheckStatus.Font = verFont;
+            lblCheckStatus.ForeColor = Color.FromArgb(100, 116, 139);
+            lblCheckStatus.Margin = new Padding(0, 1, 8, 0);
+            lblCheckStatus.Text = string.Empty;
+
+            LinkLabel lnkCheckUpdate = new LinkLabel();
+            lnkCheckUpdate.AutoSize = true;
+            lnkCheckUpdate.Font = verFont;
+            lnkCheckUpdate.LinkColor = Color.FromArgb(37, 99, 235);
+            lnkCheckUpdate.ActiveLinkColor = Color.FromArgb(29, 78, 216);
+            lnkCheckUpdate.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkCheckUpdate.Margin = new Padding(0, 1, 0, 0);
+            lnkCheckUpdate.Text = "检查更新";
+
+            titleRight.Controls.Add(lblCheckStatus);
+            titleRight.Controls.Add(lnkCheckUpdate);
+
+            titleBar.Controls.Add(titleLeft, 0, 0);
+            titleBar.Controls.Add(titleRight, 1, 0);
+            infoCard.Controls.Add(titleBar, 0, 0);
+            infoCard.SetColumnSpan(titleBar, 2);
 
             Label lblIntro = new Label();
             lblIntro.AutoSize = true;
@@ -1901,6 +2092,63 @@ namespace CitrixSyncClipboard
 
             infoCard.Controls.Add(lblIssuesKey, 0, 3);
             infoCard.Controls.Add(lnkIssues, 1, 3);
+
+            // 新版本更新提示横幅（检测到新版本时展示，无更新时隐藏不占高度）
+            TableLayoutPanel pnlUpdateBanner = new TableLayoutPanel();
+            pnlUpdateBanner.Dock = DockStyle.Fill;
+            pnlUpdateBanner.AutoSize = true;
+            pnlUpdateBanner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pnlUpdateBanner.BackColor = Color.FromArgb(239, 246, 255);
+            pnlUpdateBanner.Padding = new Padding(12, 8, 12, 8);
+            pnlUpdateBanner.Margin = new Padding(0, 8, 0, 2);
+            pnlUpdateBanner.ColumnCount = 2;
+            pnlUpdateBanner.RowCount = 2;
+            pnlUpdateBanner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            pnlUpdateBanner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pnlUpdateBanner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            pnlUpdateBanner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            pnlUpdateBanner.Visible = false;
+            pnlUpdateBanner.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen borderPen = new Pen(Color.FromArgb(191, 219, 254), 1f))
+                {
+                    pe.Graphics.DrawRectangle(borderPen, 0, 0, pnlUpdateBanner.Width - 1, pnlUpdateBanner.Height - 1);
+                }
+            };
+
+            Label lblUpdateHeadline = new Label();
+            lblUpdateHeadline.AutoSize = true;
+            lblUpdateHeadline.Anchor = AnchorStyles.Left;
+            lblUpdateHeadline.Font = bannerTitleFont;
+            lblUpdateHeadline.ForeColor = Color.FromArgb(30, 64, 175);
+            lblUpdateHeadline.Margin = new Padding(0);
+            lblUpdateHeadline.Text = string.Empty;
+
+            string currentDownloadUrl = UpdateChecker.ReleasesPageUrl;
+            LinkLabel lnkDownloadRelease = new LinkLabel();
+            lnkDownloadRelease.AutoSize = true;
+            lnkDownloadRelease.Anchor = AnchorStyles.Right;
+            lnkDownloadRelease.Font = bannerTitleFont;
+            lnkDownloadRelease.LinkColor = Color.FromArgb(37, 99, 235);
+            lnkDownloadRelease.ActiveLinkColor = Color.FromArgb(29, 78, 216);
+            lnkDownloadRelease.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkDownloadRelease.Margin = new Padding(12, 0, 0, 0);
+            lnkDownloadRelease.Text = "前往下载新版";
+            lnkDownloadRelease.LinkClicked += delegate { OpenExternalUrl(currentDownloadUrl, showDialogHint); };
+
+            Label lblReleaseNotes = new Label();
+            lblReleaseNotes.AutoSize = true;
+            lblReleaseNotes.ForeColor = Color.FromArgb(51, 65, 85);
+            lblReleaseNotes.Margin = new Padding(0, 5, 0, 0);
+            lblReleaseNotes.Visible = false;
+
+            pnlUpdateBanner.Controls.Add(lblUpdateHeadline, 0, 0);
+            pnlUpdateBanner.Controls.Add(lnkDownloadRelease, 1, 0);
+            pnlUpdateBanner.Controls.Add(lblReleaseNotes, 0, 1);
+            pnlUpdateBanner.SetColumnSpan(lblReleaseNotes, 2);
+
+            infoCard.Controls.Add(pnlUpdateBanner, 0, 4);
+            infoCard.SetColumnSpan(pnlUpdateBanner, 2);
 
             root.Controls.Add(infoCard, 0, 0);
 
@@ -2207,9 +2455,108 @@ namespace CitrixSyncClipboard
                 if (introW > 180)
                 {
                     lblIntro.MaximumSize = new Size(introW, 0);
+                    int notesW = introW - pnlUpdateBanner.Padding.Left - pnlUpdateBanner.Padding.Right - 4;
+                    if (notesW > 160)
+                    {
+                        lblReleaseNotes.MaximumSize = new Size(notesW, 0);
+                    }
                 }
             };
             infoCard.SizeChanged += delegate { updateIntroWrap(); };
+
+            Action<UpdateCheckResult, bool> renderUpdateState = delegate(UpdateCheckResult res, bool fromManualCheck)
+            {
+                if (res == null)
+                {
+                    pnlUpdateBanner.Visible = false;
+                    lblCheckStatus.Text = string.Empty;
+                    return;
+                }
+                if (!res.Success)
+                {
+                    pnlUpdateBanner.Visible = false;
+                    if (fromManualCheck)
+                    {
+                        lblCheckStatus.ForeColor = Color.FromArgb(220, 38, 38);
+                        lblCheckStatus.Text = res.ErrorMessage ?? "检查更新失败";
+                    }
+                    return;
+                }
+
+                ApplyUpdateCheckResult(res);
+                if (res.HasUpdate)
+                {
+                    lblCheckStatus.Text = string.Empty;
+                    lblUpdateHeadline.Text = "发现新版本 v" + res.LatestVersion;
+                    currentDownloadUrl = !string.IsNullOrEmpty(res.DownloadUrl) ? res.DownloadUrl : UpdateChecker.ReleasesPageUrl;
+                    dlgTip.SetToolTip(lnkDownloadRelease, currentDownloadUrl);
+                    if (!string.IsNullOrEmpty(res.ReleaseNotes))
+                    {
+                        lblReleaseNotes.Text = res.ReleaseNotes;
+                        lblReleaseNotes.Visible = true;
+                    }
+                    else
+                    {
+                        lblReleaseNotes.Visible = false;
+                    }
+                    pnlUpdateBanner.Visible = true;
+                    updateIntroWrap();
+                    root.PerformLayout();
+                }
+                else
+                {
+                    pnlUpdateBanner.Visible = false;
+                    if (fromManualCheck)
+                    {
+                        lblCheckStatus.ForeColor = Color.FromArgb(22, 163, 74);
+                        lblCheckStatus.Text = "当前已是最新版本";
+                    }
+                }
+            };
+
+            bool checkingNow = false;
+            lnkCheckUpdate.LinkClicked += delegate
+            {
+                if (checkingNow)
+                {
+                    return;
+                }
+                checkingNow = true;
+                lnkCheckUpdate.Enabled = false;
+                lblCheckStatus.ForeColor = Color.FromArgb(100, 116, 139);
+                lblCheckStatus.Text = "正在检查更新...";
+
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    UpdateCheckResult res = UpdateChecker.CheckLatestRelease(8000);
+                    if (dlg.IsDisposed || !dlg.IsHandleCreated)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        dlg.BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (dlg.IsDisposed)
+                            {
+                                return;
+                            }
+                            checkingNow = false;
+                            lnkCheckUpdate.Enabled = true;
+                            renderUpdateState(res, true);
+                        });
+                    }
+                    catch
+                    {
+                    }
+                });
+            };
+
+            // 若后台已检测到新版本，打开弹窗时直接显示更新提示
+            if (latestUpdateResult != null && latestUpdateResult.Success && latestUpdateResult.HasUpdate)
+            {
+                renderUpdateState(latestUpdateResult, false);
+            }
 
             dlg.CancelButton = btnClose;
             dlg.Controls.Add(root);
@@ -2220,6 +2567,9 @@ namespace CitrixSyncClipboard
             dlg.FormClosed += delegate
             {
                 dlgTip.Dispose();
+                titleFont.Dispose();
+                verFont.Dispose();
+                bannerTitleFont.Dispose();
                 tabFontRegular.Dispose();
                 tabFontActive.Dispose();
                 itemTitleFont.Dispose();
