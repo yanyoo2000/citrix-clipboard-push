@@ -52,8 +52,11 @@ build.bat
 ## 项目结构
 
 - [src/SyncProtocol.cs](src/SyncProtocol.cs)：`.cscb` 二进制信封协议（24 字节头 + CRC32）、`config.ini` 持久化与缺失自动修复、环境自动识别、开机自启与 `.lnk` 快捷方式生成
-- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、PNG/文本读写、本地原子写入、24 字节头低延迟轮询引擎与进程完整性级别检测
-- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 界面、虚拟滚动彩色日志、系统托盘、「关于与使用指南」弹窗与开机自启引导窗
-- [src/Program.cs](src/Program.cs)：入口、单实例唤醒（`EventWaitHandle`）与 `--self-test` 自检
-- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译并嵌入 [使用指南.txt](使用指南.txt)
+- [src/UpdateChecker.cs](src/UpdateChecker.cs)：语义化版本号定义、GitHub Releases 更新检查（实时读取系统代理并自带 302 重定向防限流回退）
+- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、文本/PNG/文件列表读写、本地原子写入、24 字节头低延迟轮询引擎与进程完整性级别检测
+- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 主界面、虚拟滚动彩色日志、系统托盘与后台静默更新触发
+- [src/AboutDialog.cs](src/AboutDialog.cs)：「关于与使用指南」弹窗（版本号、手动检查更新、新版提示横幅与分页使用指南）
+- [src/AutoStartGuideDialog.cs](src/AutoStartGuideDialog.cs)：低权限沙箱下的两步开机自启引导窗
+- [src/Program.cs](src/Program.cs)：入口、程序集版本元数据、单实例唤醒（`EventWaitHandle`）与 `--self-test` 自检
+- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译、嵌入 [src/app.ico](src/app.ico) 与 [使用指南.txt](使用指南.txt)
 - [使用指南.txt](使用指南.txt)：面向终端用户的精简使用说明（同时编译嵌入程序内）
