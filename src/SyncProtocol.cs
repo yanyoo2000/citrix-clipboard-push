@@ -17,7 +17,8 @@ namespace CitrixSyncClipboard
     {
         Init = 0,
         Text = 1,
-        ImagePng = 2
+        ImagePng = 2,
+        FileDropList = 3
     }
 
     public sealed class SyncPacket
@@ -713,7 +714,8 @@ namespace CitrixSyncClipboard
             byte typeByte = header[5];
             if (typeByte != (byte)PayloadType.Init &&
                 typeByte != (byte)PayloadType.Text &&
-                typeByte != (byte)PayloadType.ImagePng)
+                typeByte != (byte)PayloadType.ImagePng &&
+                typeByte != (byte)PayloadType.FileDropList)
             {
                 error = "未知的数据类型: " + typeByte;
                 return false;

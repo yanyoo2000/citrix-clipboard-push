@@ -484,7 +484,7 @@ namespace CitrixSyncClipboard
             lblPollUnit.Text = "ms";
 
             Control pollHelp = CreateHelpIcon(
-                "仅读取同步文件前 24 字节头比对版本号（约 2ms），\n内容发生变化时才读取正文并同步文本与图片。");
+                "仅读取同步文件前 24 字节头比对版本号（约 2ms），\n内容发生变化时才读取正文并同步文本、图片与文件。");
 
             pnlCitrixOptions.Controls.Add(numPollMs);
             pnlCitrixOptions.Controls.Add(lblPollUnit);
@@ -647,7 +647,21 @@ namespace CitrixSyncClipboard
 
             Controls.Add(root);
 
-            windowIcon = CreateStatusIcon(true);
+            try
+            {
+                string selfExe = Assembly.GetExecutingAssembly().Location;
+                if (!string.IsNullOrEmpty(selfExe) && File.Exists(selfExe))
+                {
+                    windowIcon = Icon.ExtractAssociatedIcon(selfExe);
+                }
+            }
+            catch
+            {
+            }
+            if (windowIcon == null)
+            {
+                windowIcon = CreateStatusIcon(true);
+            }
             Icon = windowIcon;
 
             AutoScaleDimensions = new SizeF(96F, 96F);

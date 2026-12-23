@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -439,13 +441,13 @@ namespace CitrixSyncClipboard
             PayloadType type;
             byte[] payload;
             string summary;
-            bool isFileDrop;
+            string skipReason;
 
-            if (!TryReadClipboardInternal(out type, out payload, out summary, out isFileDrop))
+            if (!TryReadClipboardInternal(out type, out payload, out summary, out skipReason))
             {
-                if (isFileDrop)
+                if (!string.IsNullOrEmpty(skipReason))
                 {
-                    EmitLog("INFO", "检测到文件复制（CF_HDROP），已跳过");
+                    EmitLog("WARN", skipReason);
                 }
                 return;
             }
@@ -587,27 +589,23 @@ namespace CitrixSyncClipboard
 
         private bool TryReadClipboard(out PayloadType type, out byte[] payload, out string summary)
         {
-            bool ignoredFileDrop;
-            return TryReadClipboardInternal(out type, out payload, out summary, out ignoredFileDrop);
+            string ignoredReason;
+            return TryReadClipboardInternal(out type, out payload, out summary, out ignoredReason);
         }
 
-        private bool TryReadClipboardInternal(out PayloadType type, out byte[] payload, out string summary, out bool isFileDrop)
+        private bool TryReadClipboardInternal(out PayloadType type, out byte[] payload, out string summary, out string skipReason)
         {
             type = PayloadType.Text;
             payload = null;
             summary = null;
-            isFileDrop = false;
+            skipReason = null;
 
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 try
                 {
-                    if (Clipboard.ContainsFileDropList())
-                    {
-                        isFileDrop = true;
-                        return false;
-                    }
-
+                    // 顺序：文本 -> 图片 -> 文件路径（避免微信等软件复制图片时附带的临时文件覆盖位图格式；
+                    // 资源管理器复制文件/文件夹时剪贴板不含文本或位图，会直接命中 FileDropList）
                     if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
                     {
                         string text = Clipboard.GetText(TextDataFormat.UnicodeText);
@@ -628,6 +626,52 @@ namespace CitrixSyncClipboard
                             type = PayloadType.ImagePng;
                             payload = pngBytes;
                             return true;
+                        }
+                    }
+
+                    if (Clipboard.ContainsFileDropList())
+                    {
+                        StringCollection files = Clipboard.GetFileDropList();
+                        if (files != null && files.Count > 0)
+                        {
+                            string selfShortcut = Path.Combine(AppConfig.GetLocalLowAppDir(), StartupHelper.ShortcutFileName);
+                            List<string> mappedPaths = new List<string>();
+                            for (int i = 0; i < files.Count; i++)
+                            {
+                                string rawPath = files[i];
+                                if (string.IsNullOrEmpty(rawPath))
+                                {
+                                    continue;
+                                }
+                                if (string.Equals(rawPath, selfShortcut, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+                                // 仅同步本地盘符文件（X:\...），排除 UNC 网络路径
+                                if (rawPath.Length >= 3 && rawPath[1] == ':' && (rawPath[2] == '\\' || rawPath[2] == '/'))
+                                {
+                                    string clientPath = AppConfig.ToCitrixClientPath(rawPath);
+                                    if (!string.IsNullOrEmpty(clientPath))
+                                    {
+                                        mappedPaths.Add(clientPath);
+                                    }
+                                }
+                            }
+
+                            if (mappedPaths.Count > 0)
+                            {
+                                type = PayloadType.FileDropList;
+                                payload = Encoding.UTF8.GetBytes(string.Join("\n", mappedPaths.ToArray()));
+                                summary = BuildFileListSummary(mappedPaths);
+                                return true;
+                            }
+
+                            // 若仅为本程序自启引导复制的快捷方式，静默忽略不刷警告
+                            if (!(files.Count == 1 && string.Equals(files[0], selfShortcut, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                skipReason = "复制的文件不在本地磁盘（不支持同步网络路径），已跳过";
+                            }
+                            return false;
                         }
                     }
 
@@ -889,6 +933,59 @@ namespace CitrixSyncClipboard
                 return;
             }
 
+            List<string> validFilePaths = null;
+            if (packet.Type == PayloadType.FileDropList)
+            {
+                // 在后台线程过滤已映射盘根，避免阻塞 UI 或向剪贴板写入云桌面无法访问的盘符
+                string rawList = Encoding.UTF8.GetString(packet.Payload);
+                string[] lines = rawList.Split(new char[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+                Dictionary<string, bool> driveRootAvailable = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                validFilePaths = new List<string>();
+                string firstBlockedDrive = null;
+
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string path = lines[i].Trim();
+                    if (path.Length == 0)
+                    {
+                        continue;
+                    }
+                    string driveRoot = TryExtractCitrixDriveRoot(path);
+                    if (!string.IsNullOrEmpty(driveRoot))
+                    {
+                        bool exists;
+                        if (!driveRootAvailable.TryGetValue(driveRoot, out exists))
+                        {
+                            try
+                            {
+                                exists = Directory.Exists(driveRoot);
+                            }
+                            catch
+                            {
+                                exists = false;
+                            }
+                            driveRootAvailable[driveRoot] = exists;
+                        }
+                        if (!exists)
+                        {
+                            if (firstBlockedDrive == null)
+                            {
+                                firstBlockedDrive = driveRoot;
+                            }
+                            continue;
+                        }
+                    }
+                    validFilePaths.Add(path);
+                }
+
+                if (validFilePaths.Count == 0)
+                {
+                    lastAppliedSeq = packet.Seq;
+                    EmitLog("WARN", "已跳过文件同步：云桌面未映射对应磁盘（" + (firstBlockedDrive ?? "未知路径") + "），仅支持已映射的本地盘（如 C 盘）");
+                    return;
+                }
+            }
+
             Exception applyErr = null;
             string summary = null;
 
@@ -915,6 +1012,20 @@ namespace CitrixSyncClipboard
                             summary = string.Format("图片 {0}x{1} ({2})", bmp.Width, bmp.Height, FormatBytes(packet.Payload.Length));
                         }
                     }
+                    else if (packet.Type == PayloadType.FileDropList && validFilePaths != null)
+                    {
+                        StringCollection dropList = new StringCollection();
+                        for (int i = 0; i < validFilePaths.Count; i++)
+                        {
+                            dropList.Add(validFilePaths[i]);
+                        }
+                        DataObject data = new DataObject();
+                        data.SetFileDropList(dropList);
+                        // 显式标记为 DROPEFFECT_COPY(1)，确保粘贴始终为安全复制而非剪切移动
+                        data.SetData("Preferred DropEffect", new MemoryStream(new byte[] { 1, 0, 0, 0 }));
+                        Clipboard.SetDataObject(data, true, 5, 40);
+                        summary = BuildFileListSummary(validFilePaths);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -931,6 +1042,41 @@ namespace CitrixSyncClipboard
             lastAppliedSeq = packet.Seq;
             EmitLog("INFO", "已同步到剪贴板 <- " + summary);
             NotifyLastSync("最近接收：" + DateTime.Now.ToString("HH:mm:ss") + " | " + summary);
+        }
+
+        private static string TryExtractCitrixDriveRoot(string path)
+        {
+            const string prefix = @"\\Client\";
+            if (string.IsNullOrEmpty(path) || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            // 形如 \\Client\C$\... -> 返回 \\Client\C$\
+            if (path.Length >= prefix.Length + 2 && path[prefix.Length + 1] == '$')
+            {
+                return path.Substring(0, prefix.Length + 2) + "\\";
+            }
+            return null;
+        }
+
+        private static string BuildFileListSummary(List<string> paths)
+        {
+            if (paths == null || paths.Count == 0)
+            {
+                return "文件 (0 项)";
+            }
+            string first = paths[0].TrimEnd('\\', '/');
+            int slash = first.LastIndexOfAny(new char[] { '\\', '/' });
+            string firstName = slash >= 0 && slash + 1 < first.Length ? first.Substring(slash + 1) : first;
+            if (firstName.Length > 45)
+            {
+                firstName = firstName.Substring(0, 45) + "...";
+            }
+            if (paths.Count == 1)
+            {
+                return "文件: " + firstName;
+            }
+            return string.Format("文件 ({0} 项): {1} 等", paths.Count, firstName);
         }
 
         private static string BuildTextSummary(string text, int byteCount)

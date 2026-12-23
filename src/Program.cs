@@ -222,7 +222,7 @@ namespace CitrixSyncClipboard
                     return 1;
                 }
 
-                // 4. 路径映射校验
+                // 4. 路径映射与文件列表协议校验
                 string mapped = AppConfig.ToCitrixClientPath(@"C:\Users\demo\AppData\Local\citrix-sync-clipboard\clipboard.cscb");
                 if (mapped != @"\\Client\C$\Users\demo\AppData\Local\citrix-sync-clipboard\clipboard.cscb")
                 {
@@ -230,7 +230,20 @@ namespace CitrixSyncClipboard
                     return 1;
                 }
 
-                Console.WriteLine("PASS: all self-tests succeeded (text, image PNG, atomic replace, CRC/truncation guard, path mapping)");
+                string sampleFiles = mapped + "\n" + AppConfig.ToCitrixClientPath(@"C:\Users\demo\Desktop\测试文档.pdf");
+                byte[] encodedFiles = SyncProtocol.Encode(PayloadType.FileDropList, 1003, Encoding.UTF8.GetBytes(sampleFiles));
+                SyncEngine.WritePacketAtomically(testFile, encodedFiles);
+                SyncPacket decodedFiles;
+                if (!SyncProtocol.TryDecode(SyncEngine.ReadAllBytesShared(testFile), out decodedFiles, out err) ||
+                    decodedFiles.Type != PayloadType.FileDropList ||
+                    decodedFiles.Seq != 1003 ||
+                    Encoding.UTF8.GetString(decodedFiles.Payload) != sampleFiles)
+                {
+                    Console.WriteLine("FAIL: file drop list decode mismatch: " + err);
+                    return 1;
+                }
+
+                Console.WriteLine("PASS: all self-tests succeeded (text, image PNG, file list, atomic replace, CRC/truncation guard, path mapping)");
                 return 0;
             }
             catch (Exception ex)

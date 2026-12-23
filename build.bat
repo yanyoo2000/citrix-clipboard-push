@@ -17,6 +17,7 @@ powershell -NoProfile -Command "$name = [string]([char]0x4F7F)+[char]0x7528+[cha
 echo Building CitrixSyncClipboard.exe ...
 "%CSC%" /nologo /utf8output /codepage:65001 /target:winexe /platform:anycpu /optimize+ ^
   /out:"%~dp0dist\CitrixSyncClipboard.exe" ^
+  /win32icon:"%~dp0src\app.ico" ^
   /resource:"%GUIDE_TMP%",CitrixSyncClipboard.UsageGuide.txt ^
   /r:System.dll ^
   /r:System.Drawing.dll ^
