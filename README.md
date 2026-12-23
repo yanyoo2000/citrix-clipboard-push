@@ -4,7 +4,7 @@
 
 > **重要说明（严格单向）**：本工具**仅支持从本地电脑单向同步至 Citrix 云桌面**（发送端本地写入、接收端只读读取），**不支持反向同步，不会也无法将云桌面内的任何内容带出到本地电脑**。全部数据仅通过本地磁盘与 Citrix 只读映射通道（`\\Client\C$`）传输，不经过任何外部网络或第三方服务器。
 
-针对企业 Citrix 环境常见策略（原生剪贴板禁用、`\\Client\C$` 映射盘对云桌面只读、网络隔离、MCS 镜像更新重置），采用 **C# + 系统自带 .NET Framework 4.8** 零外部依赖构建，编译产物仅约 **80 KB**，绿色免安装、双击即用。
+针对企业 Citrix 环境常见策略（原生剪贴板禁用、`\\Client\C$` 映射盘对云桌面只读、网络隔离、MCS 镜像更新重置），采用 **C# + 系统自带 .NET Framework 4.8** 零外部依赖构建，编译产物仅约 **120 KB**，绿色免安装、双击即用。
 
 ## 核心特性
 
@@ -51,12 +51,18 @@ build.bat
 
 ## 项目结构
 
-- [src/SyncProtocol.cs](src/SyncProtocol.cs)：`.cscb` 二进制信封协议（24 字节头 + CRC32）、`config.ini` 持久化与缺失自动修复、环境自动识别、开机自启与 `.lnk` 快捷方式生成
-- [src/UpdateChecker.cs](src/UpdateChecker.cs)：语义化版本号定义、GitHub Releases 更新检查（实时读取系统代理并自带 302 重定向防限流回退）
-- [src/SyncEngine.cs](src/SyncEngine.cs)：Win32 剪贴板监听、文本/PNG/文件列表读写、本地原子写入、24 字节头低延迟轮询引擎与进程完整性级别检测
-- [src/MainForm.cs](src/MainForm.cs)：原生 WinForms 主界面、虚拟滚动彩色日志、系统托盘与后台静默更新触发
-- [src/AboutDialog.cs](src/AboutDialog.cs)：「关于与使用指南」弹窗（版本号、手动检查更新、新版提示横幅与分页使用指南）
-- [src/AutoStartGuideDialog.cs](src/AutoStartGuideDialog.cs)：低权限沙箱下的两步开机自启引导窗
-- [src/Program.cs](src/Program.cs)：入口、程序集版本元数据、单实例唤醒（`EventWaitHandle`）与 `--self-test` 自检
-- [build.bat](build.bat)：调用系统自带 `csc.exe` 一键编译、嵌入 [src/app.ico](src/app.ico) 与 [使用指南.txt](使用指南.txt)
-- [使用指南.txt](使用指南.txt)：面向终端用户的精简使用说明（同时编译嵌入程序内）
+```text
+citrix-clipboard-push/
+├── src/
+│   ├── Program.cs               # 入口、程序集版本元数据、单实例唤醒与 --self-test 自检
+│   ├── MainForm.cs              # 主界面、虚拟滚动彩色日志、系统托盘与静默更新触发
+│   ├── AboutDialog.cs           # 「关于与使用指南」弹窗、手动检查更新与新版提示横幅
+│   ├── AutoStartGuideDialog.cs  # 低权限沙箱下的两步开机自启引导窗
+│   ├── SyncEngine.cs            # Win32 剪贴板监听、文本/图片/文件读写与低延迟轮询引擎
+│   ├── SyncProtocol.cs          # .cscb 信封协议（24 字节头 + CRC32）、配置与自启封装
+│   ├── UpdateChecker.cs         # 版本比对与 GitHub Releases 检查（支持系统代理与防限流回退）
+│   └── app.ico                  # 多尺寸高清应用图标（16~256 px）
+├── build.bat                    # 调用系统自带 csc.exe 一键编译并嵌入图标与使用指南
+├── 使用指南.txt                 # 终端用户精简使用说明（同时编译嵌入程序内）
+└── README.md                    # 项目说明文档
+```
