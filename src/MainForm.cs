@@ -34,8 +34,8 @@ namespace CitrixSyncClipboard
         private const int LVM_GETCOUNTPERPAGE = 0x1028;
         private const int LVM_SETITEMCOUNT = 0x102F;
         private const int SYSMENU_ABOUT_ID = 0x1001;
-        private const string RepoUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard";
-        private const string IssuesUrl = "https://github.com/yanyoo2000/citrix-sync-clipboard/issues";
+        private const string RepoUrl = "https://github.com/yanyoo2000/citrix-clipboard-push";
+        private const string IssuesUrl = "https://github.com/yanyoo2000/citrix-clipboard-push/issues";
 
         private sealed class LogEntry
         {
@@ -207,7 +207,7 @@ namespace CitrixSyncClipboard
         {
             SuspendLayout();
 
-            Text = "Citrix 剪贴板同步";
+            Text = "剪贴板传入云桌面";
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
             BackColor = Color.FromArgb(245, 247, 250);
             ForeColor = Color.FromArgb(30, 36, 48);
@@ -1129,7 +1129,7 @@ namespace CitrixSyncClipboard
             Icon oldIcon = currentTrayIcon;
             currentTrayIcon = nextIcon;
             trayIcon.Icon = nextIcon;
-            trayIcon.Text = TruncateTrayText("Citrix剪贴板同步 | " + roleText + " | " + (running ? "运行中" : "已暂停"));
+            trayIcon.Text = TruncateTrayText("剪贴板传入云桌面 | " + roleText + " | " + (running ? "运行中" : "已暂停"));
             if (oldIcon != null)
             {
                 oldIcon.Dispose();
@@ -1822,7 +1822,7 @@ namespace CitrixSyncClipboard
             Label lblTitle = new Label();
             lblTitle.AutoSize = true;
             lblTitle.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
-            lblTitle.Text = "Citrix 剪贴板同步";
+            lblTitle.Text = "剪贴板传入云桌面";
             lblTitle.Margin = new Padding(0, 0, 0, 4);
             infoCard.Controls.Add(lblTitle, 0, 0);
             infoCard.SetColumnSpan(lblTitle, 2);
@@ -1832,7 +1832,7 @@ namespace CitrixSyncClipboard
             lblIntro.ForeColor = Color.FromArgb(71, 85, 105);
             lblIntro.Text = introLines.Count > 0
                 ? string.Join(Environment.NewLine, introLines.ToArray())
-                : "本地电脑与 Citrix 云桌面剪贴板同步工具（文本 / 截图）";
+                : "仅支持本地电脑向 Citrix 云桌面单向传入剪贴板（文本 / 截图 / 文件）";
             lblIntro.Margin = new Padding(0, 0, 0, 10);
             infoCard.Controls.Add(lblIntro, 0, 1);
             infoCard.SetColumnSpan(lblIntro, 2);
@@ -1874,7 +1874,7 @@ namespace CitrixSyncClipboard
             lnkRepo.ActiveLinkColor = Color.FromArgb(29, 78, 216);
             lnkRepo.LinkBehavior = LinkBehavior.HoverUnderline;
             lnkRepo.Margin = new Padding(0, 2, 0, 5);
-            lnkRepo.Text = "github.com/yanyoo2000/citrix-sync-clipboard";
+            lnkRepo.Text = "github.com/yanyoo2000/citrix-clipboard-push";
             lnkRepo.LinkClicked += delegate { OpenExternalUrl(RepoUrl, showDialogHint); };
             dlgTip.SetToolTip(lnkRepo, RepoUrl);
 
@@ -2400,7 +2400,7 @@ namespace CitrixSyncClipboard
             lblStep2Desc.Margin = new Padding(0, 0, 0, wantEnable ? 10 : 2);
             lblStep2Desc.Text = wantEnable
                 ? "点击下方按钮复制程序已准备好的快捷方式，切回刚才打开的「启动」文件夹空白处，按 Ctrl + V 粘贴即可。"
-                : "在刚才打开的「启动」文件夹中，找到「Citrix 剪贴板同步」并将其删除即可。";
+                : "在刚才打开的「启动」文件夹中，找到「剪贴板传入云桌面」并将其删除即可。";
             wrapLabels.Add(lblStep2Desc);
 
             step2Card.Controls.Add(lblStep2Title, 0, 0);
@@ -2613,29 +2613,103 @@ namespace CitrixSyncClipboard
             }
         }
 
+        private static GraphicsPath CreateRoundedRectPath(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = r * 2f;
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
         private static Icon CreateStatusIcon(bool running)
         {
+            const float s = 32f;
             using (Bitmap bmp = new Bitmap(32, 32))
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
 
-                Color bg = Color.FromArgb(15, 23, 42);
-                Color accent = running ? Color.FromArgb(34, 197, 94) : Color.FromArgb(148, 163, 184);
-
-                using (SolidBrush bgBrush = new SolidBrush(bg))
+                float pad = s * 0.04f;
+                float bgW = s - pad * 2f;
+                using (GraphicsPath bgPath = CreateRoundedRectPath(pad, pad, bgW, bgW, bgW * 0.22f))
+                using (LinearGradientBrush bgBrush = new LinearGradientBrush(
+                    new PointF(pad, pad),
+                    new PointF(pad + bgW, pad + bgW),
+                    Color.FromArgb(255, 30, 58, 138),
+                    Color.FromArgb(255, 15, 23, 42)))
+                using (Pen borderPen = new Pen(Color.FromArgb(55, 255, 255, 255), 1f))
                 {
-                    g.FillEllipse(bgBrush, 1, 1, 30, 30);
+                    g.FillPath(bgBrush, bgPath);
+                    g.DrawPath(borderPen, bgPath);
                 }
 
-                // 剪贴板极简图标图形
-                using (Pen pen = new Pen(accent, 2.5f))
+                // 白色简洁剪贴板主体 + 顶部小夹子
+                float cbX = s * 0.20f;
+                float cbY = s * 0.24f;
+                float cbW = s * 0.50f;
+                float cbH = s * 0.56f;
+                using (GraphicsPath cbPath = CreateRoundedRectPath(cbX, cbY, cbW, cbH, s * 0.07f))
+                using (SolidBrush cbBrush = new SolidBrush(Color.FromArgb(245, 248, 250, 252)))
                 {
-                    g.DrawRectangle(pen, 9, 9, 14, 15);
-                    g.DrawLine(pen, 12, 7, 20, 7);
-                    g.DrawLine(pen, 12, 15, 20, 15);
-                    g.DrawLine(pen, 12, 19, 18, 19);
+                    g.FillPath(cbBrush, cbPath);
+                }
+
+                float clipW = s * 0.24f;
+                float clipH = s * 0.11f;
+                float clipX = cbX + (cbW - clipW) / 2f;
+                float clipY = cbY - clipH * 0.50f;
+                using (GraphicsPath clipPath = CreateRoundedRectPath(clipX, clipY, clipW, clipH, clipH * 0.42f))
+                using (SolidBrush clipBrush = new SolidBrush(Color.FromArgb(255, 147, 197, 253)))
+                {
+                    g.FillPath(clipBrush, clipPath);
+                }
+
+                using (Pen linePen = new Pen(Color.FromArgb(215, 51, 65, 85), 1.6f))
+                {
+                    linePen.StartCap = LineCap.Round;
+                    linePen.EndCap = LineCap.Round;
+                    float lx1 = cbX + cbW * 0.20f;
+                    g.DrawLine(linePen, lx1, cbY + cbH * 0.34f, cbX + cbW * 0.80f, cbY + cbH * 0.34f);
+                    g.DrawLine(linePen, lx1, cbY + cbH * 0.56f, cbX + cbW * 0.56f, cbY + cbH * 0.56f);
+                    g.DrawLine(linePen, lx1, cbY + cbH * 0.76f, cbX + cbW * 0.44f, cbY + cbH * 0.76f);
+                }
+
+                // 右下角圆形徽章（运行中翠绿，已暂停浅灰）+ 白色向右箭头
+                float badgeD = s * 0.37f;
+                float badgeX = s * 0.50f;
+                float badgeY = s * 0.50f;
+                float ringPad = 1.3f;
+                Color badgeTop = running ? Color.FromArgb(255, 34, 197, 94) : Color.FromArgb(255, 148, 163, 184);
+                Color badgeBot = running ? Color.FromArgb(255, 22, 163, 74) : Color.FromArgb(255, 100, 116, 139);
+
+                using (SolidBrush ringBrush = new SolidBrush(Color.FromArgb(255, 15, 23, 42)))
+                using (LinearGradientBrush badgeBrush = new LinearGradientBrush(
+                    new PointF(badgeX, badgeY),
+                    new PointF(badgeX + badgeD, badgeY + badgeD),
+                    badgeTop,
+                    badgeBot))
+                using (Pen arrowPen = new Pen(Color.White, 1.8f))
+                {
+                    g.FillEllipse(ringBrush, badgeX - ringPad, badgeY - ringPad, badgeD + ringPad * 2f, badgeD + ringPad * 2f);
+                    g.FillEllipse(badgeBrush, badgeX, badgeY, badgeD, badgeD);
+
+                    arrowPen.StartCap = LineCap.Round;
+                    arrowPen.EndCap = LineCap.Round;
+                    arrowPen.LineJoin = LineJoin.Round;
+                    float cx = badgeX + badgeD / 2f;
+                    float cy = badgeY + badgeD / 2f;
+                    float axLeft = cx - badgeD * 0.24f;
+                    float axRight = cx + badgeD * 0.24f;
+                    float head = badgeD * 0.18f;
+                    g.DrawLine(arrowPen, axLeft, cy, axRight, cy);
+                    g.DrawLine(arrowPen, axRight - head, cy - head, axRight, cy);
+                    g.DrawLine(arrowPen, axRight - head, cy + head, axRight, cy);
                 }
 
                 IntPtr hIcon = bmp.GetHicon();

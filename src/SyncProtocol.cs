@@ -443,7 +443,7 @@ namespace CitrixSyncClipboard
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string ValueName = "CitrixSyncClipboard";
-        public const string ShortcutFileName = "Citrix 剪贴板同步.lnk";
+        public const string ShortcutFileName = "剪贴板传入云桌面.lnk";
 
         public static string GetStartupFolderPath()
         {
@@ -487,7 +487,8 @@ namespace CitrixSyncClipboard
                 for (int i = 0; i < files.Length; i++)
                 {
                     string name = Path.GetFileName(files[i]);
-                    if (name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    if (name.IndexOf("剪贴板传入云桌面", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         return true;
@@ -540,6 +541,7 @@ namespace CitrixSyncClipboard
                 {
                     string name = Path.GetFileName(files[i]);
                     if (string.Equals(name, ShortcutFileName, StringComparison.OrdinalIgnoreCase) ||
+                        name.IndexOf("剪贴板传入云桌面", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("CitrixSyncClipboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         name.IndexOf("Citrix 剪贴板同步", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -584,7 +586,7 @@ namespace CitrixSyncClipboard
                     scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { workDir });
                 }
                 scType.InvokeMember("WindowStyle", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { 7 });
-                scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "Citrix 剪贴板同步" });
+                scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "剪贴板传入云桌面" });
                 scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { exePath + ",0" });
                 scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
             }
