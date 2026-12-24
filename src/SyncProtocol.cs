@@ -18,7 +18,8 @@ namespace CitrixSyncClipboard
         Init = 0,
         Text = 1,
         ImagePng = 2,
-        FileDropList = 3
+        FileDropList = 3,
+        VoiceText = 4
     }
 
     public sealed class SyncPacket
@@ -36,6 +37,7 @@ namespace CitrixSyncClipboard
         public bool Enabled;
         public int PollMs;
         public bool AutoStartInitialized;
+        public bool EnableLeftAltVoicePad;
 
         public AppConfig()
             : this(true)
@@ -47,6 +49,7 @@ namespace CitrixSyncClipboard
             Enabled = true;
             PollMs = 200;
             AutoStartInitialized = false;
+            EnableLeftAltVoicePad = true;
             if (detectDefaults)
             {
                 Mode = DetectDefaultMode();
@@ -67,6 +70,7 @@ namespace CitrixSyncClipboard
             copy.Enabled = Enabled;
             copy.PollMs = PollMs;
             copy.AutoStartInitialized = AutoStartInitialized;
+            copy.EnableLeftAltVoicePad = EnableLeftAltVoicePad;
             return copy;
         }
 
@@ -346,6 +350,10 @@ namespace CitrixSyncClipboard
                     {
                         cfg.AutoStartInitialized = ParseBool(val, false);
                     }
+                    else if (string.Equals(key, "EnableLeftAltVoicePad", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cfg.EnableLeftAltVoicePad = ParseBool(val, true);
+                    }
                 }
             }
             catch
@@ -397,6 +405,7 @@ namespace CitrixSyncClipboard
             lines.Add("Enabled=" + (Enabled ? "1" : "0"));
             lines.Add("PollMs=" + ClampPollMs(PollMs).ToString());
             lines.Add("AutoStartInitialized=" + (AutoStartInitialized ? "1" : "0"));
+            lines.Add("EnableLeftAltVoicePad=" + (EnableLeftAltVoicePad ? "1" : "0"));
 
             string tmpPath = path + ".tmp";
             File.WriteAllLines(tmpPath, lines.ToArray(), Encoding.UTF8);
@@ -719,7 +728,8 @@ namespace CitrixSyncClipboard
             if (typeByte != (byte)PayloadType.Init &&
                 typeByte != (byte)PayloadType.Text &&
                 typeByte != (byte)PayloadType.ImagePng &&
-                typeByte != (byte)PayloadType.FileDropList)
+                typeByte != (byte)PayloadType.FileDropList &&
+                typeByte != (byte)PayloadType.VoiceText)
             {
                 error = "未知的数据类型: " + typeByte;
                 return false;

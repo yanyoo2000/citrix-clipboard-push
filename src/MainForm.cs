@@ -85,6 +85,12 @@ namespace CitrixSyncClipboard
         private Label lblClientHint;
         private Button btnCopyClientPath;
 
+        // 发送端专属选项
+        private Label lblVoiceOpt;
+        private FlowLayoutPanel pnlVoiceOptions;
+        private CheckBox chkVoicePad;
+        private VoiceInputPad voiceInputPad;
+
         // 接收端专属选项
         private Label lblCitrixOpt;
         private FlowLayoutPanel pnlCitrixOptions;
@@ -182,11 +188,12 @@ namespace CitrixSyncClipboard
             {
                 AppendLog("INFO", "同步当前处于暂停状态，可随时开启总开关");
             }
+            SyncVoiceInputPadState(false);
             RefreshRuntimeUi();
 
             if (!NativeMethods.IsTrayIconRegistered(trayIcon))
             {
-                AppendLog("WARN", "程序未签名，被电脑安全软件限制无法显示托盘图标：后台运行请点最小化，点关闭将直接退出");
+                AppendLog("WARN", "程序未签名，被电脑安全软件限制无法显示托盘图标：后台运行请点最小化（点关闭将直接退出）；右键以管理员身份运行可恢复全部功能");
                 if (!Visible)
                 {
                     WindowState = FormWindowState.Minimized;
@@ -375,10 +382,10 @@ namespace CitrixSyncClipboard
             configCard.Padding = new Padding(16, 14, 16, 12);
             configCard.Margin = new Padding(0, 0, 0, 10);
             configCard.ColumnCount = 2;
-            configCard.RowCount = 6;
+            configCard.RowCount = 7;
             configCard.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             configCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            for (int r = 0; r < 6; r++)
+            for (int r = 0; r < 7; r++)
             {
                 configCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             }
@@ -510,7 +517,41 @@ namespace CitrixSyncClipboard
             pnlClientHintRow.Controls.Add(btnCopyClientPath, 1, 0);
             configCard.Controls.Add(pnlClientHintRow, 1, 2);
 
-            // Row 3: 接收端专属选项（纯白底、同列严格左对齐）
+            // Row 3: 发送端语音辅助选项（配合豆包语音输入法长按左 Alt）
+            lblVoiceOpt = new Label();
+            lblVoiceOpt.AutoSize = true;
+            lblVoiceOpt.Anchor = AnchorStyles.Left;
+            lblVoiceOpt.ForeColor = labelColor;
+            lblVoiceOpt.Margin = new Padding(0, 2, 16, 10);
+            lblVoiceOpt.Text = "语音辅助";
+
+            pnlVoiceOptions = new FlowLayoutPanel();
+            pnlVoiceOptions.AutoSize = true;
+            pnlVoiceOptions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pnlVoiceOptions.WrapContents = false;
+            pnlVoiceOptions.Anchor = AnchorStyles.Left;
+            pnlVoiceOptions.Margin = new Padding(0, 0, 0, 10);
+
+            chkVoicePad = new CheckBox();
+            chkVoicePad.AutoSize = true;
+            chkVoicePad.Anchor = AnchorStyles.Left;
+            chkVoicePad.Margin = new Padding(0, 0, 4, 0);
+            chkVoicePad.Text = "语音输入法交互增强";
+            chkVoicePad.CheckedChanged += OnVoicePadCheckedChanged;
+
+            string voiceHelpTip = "适配豆包等长按左 Alt 语音输入法：\n仅在聚焦 Citrix 云桌面时生效——长按左 Alt 说话自动弹出并聚焦输入框，松手后自动传入云桌面并粘贴到当前输入框（同时保留到剪贴板，不影响本地其他软件与 Alt+Tab）。";
+            if (NativeMethods.IsLowIntegrityProcess())
+            {
+                voiceHelpTip += "\n注：当前程序未签名被安全软件降权，系统禁止跨窗口监听按键；右键以管理员身份运行或放行安全限制后可生效。";
+            }
+            Control voiceHelp = CreateHelpIcon(voiceHelpTip);
+
+            pnlVoiceOptions.Controls.Add(chkVoicePad);
+            pnlVoiceOptions.Controls.Add(voiceHelp);
+            configCard.Controls.Add(lblVoiceOpt, 0, 3);
+            configCard.Controls.Add(pnlVoiceOptions, 1, 3);
+
+            // Row 4: 接收端专属选项（纯白底、同列严格左对齐）
             lblCitrixOpt = new Label();
             lblCitrixOpt.AutoSize = true;
             lblCitrixOpt.Anchor = AnchorStyles.Left;
@@ -549,10 +590,10 @@ namespace CitrixSyncClipboard
             pnlCitrixOptions.Controls.Add(numPollMs);
             pnlCitrixOptions.Controls.Add(lblPollUnit);
             pnlCitrixOptions.Controls.Add(pollHelp);
-            configCard.Controls.Add(lblCitrixOpt, 0, 3);
-            configCard.Controls.Add(pnlCitrixOptions, 1, 3);
+            configCard.Controls.Add(lblCitrixOpt, 0, 4);
+            configCard.Controls.Add(pnlCitrixOptions, 1, 4);
 
-            // Row 4: 系统启动
+            // Row 5: 系统启动
             Label lblStartup = new Label();
             lblStartup.AutoSize = true;
             lblStartup.Anchor = AnchorStyles.Left;
@@ -580,17 +621,17 @@ namespace CitrixSyncClipboard
             startupRow.Controls.Add(chkLaunchAtLogin);
             startupRow.Controls.Add(startupHelp);
 
-            configCard.Controls.Add(lblStartup, 0, 4);
-            configCard.Controls.Add(startupRow, 1, 4);
+            configCard.Controls.Add(lblStartup, 0, 5);
+            configCard.Controls.Add(startupRow, 1, 5);
 
-            // Row 5: 按需显示的轻提示行（默认隐藏，不占空间）
+            // Row 6: 按需显示的轻提示行（默认隐藏，不占空间）
             lblSaveHint = new Label();
             lblSaveHint.AutoSize = true;
             lblSaveHint.Anchor = AnchorStyles.Left;
             lblSaveHint.ForeColor = mutedTextColor;
             lblSaveHint.Margin = new Padding(0, 8, 0, 0);
             lblSaveHint.Visible = false;
-            configCard.Controls.Add(lblSaveHint, 1, 5);
+            configCard.Controls.Add(lblSaveHint, 1, 6);
 
             root.Controls.Add(configCard, 0, 1);
 
@@ -869,6 +910,7 @@ namespace CitrixSyncClipboard
                 rbHost.Checked = config.Mode == RunMode.Host;
                 rbCitrix.Checked = config.Mode == RunMode.Citrix;
                 txtSyncFile.Text = config.SyncFile;
+                chkVoicePad.Checked = config.EnableLeftAltVoicePad;
                 numPollMs.Value = AppConfig.ClampPollMs(config.PollMs);
                 chkLaunchAtLogin.Checked = StartupHelper.IsEnabled();
             }
@@ -884,6 +926,8 @@ namespace CitrixSyncClipboard
         private void UpdateModePanelVisibility()
         {
             bool isHost = rbHost.Checked;
+            lblVoiceOpt.Visible = isHost;
+            pnlVoiceOptions.Visible = isHost;
             lblCitrixOpt.Visible = !isHost;
             pnlCitrixOptions.Visible = !isHost;
             pnlClientHintRow.Visible = isHost;
@@ -955,6 +999,79 @@ namespace CitrixSyncClipboard
                 e.SuppressKeyPress = true;
                 FlushPendingSettingsApply();
             }
+        }
+
+        private void OnVoicePadCheckedChanged(object sender, EventArgs e)
+        {
+            if (suppressUiEvents)
+            {
+                return;
+            }
+            ApplySettingsFromUi(true);
+        }
+
+        private bool SyncVoiceInputPadState(bool showUserFeedback)
+        {
+            bool shouldRun = engineBootstrapped && !IsDisposed && config.Enabled && config.Mode == RunMode.Host && config.EnableLeftAltVoicePad;
+            if (!shouldRun)
+            {
+                if (voiceInputPad != null && voiceInputPad.IsHookActive)
+                {
+                    voiceInputPad.StopHook();
+                    if (showUserFeedback)
+                    {
+                        AppendLog("INFO", "语音输入法交互增强已关闭");
+                    }
+                }
+                return false;
+            }
+
+            if (voiceInputPad == null || voiceInputPad.IsDisposed)
+            {
+                voiceInputPad = new VoiceInputPad(
+                    delegate(string lv, string msg) { AppendLog(lv, msg); },
+                    delegate(string text) { engine.SendVoiceText(text); });
+                engine.ClipboardTextInterceptor = delegate(string text)
+                {
+                    return voiceInputPad != null && !voiceInputPad.IsDisposed && voiceInputPad.TryConsumeFallbackClipboardText(text);
+                };
+            }
+
+            if (!voiceInputPad.IsHookActive)
+            {
+                int errCode;
+                if (voiceInputPad.StartHook(out errCode))
+                {
+                    if (NativeMethods.IsLowIntegrityProcess())
+                    {
+                        AppendLog("WARN", "语音输入法交互增强已开启（受限）：程序未签名被安全软件降权，无法在云桌面窗口触发，请右键以管理员身份运行");
+                        if (showUserFeedback)
+                        {
+                            ShowHint("已开启（当前受安全软件限制，右键以管理员身份运行后可在云桌面触发）", false);
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        AppendLog("INFO", "语音输入法交互增强已开启：聚焦 Citrix 云桌面时，长按左 Alt 说话将自动弹出输入框并自动粘贴到云桌面");
+                    }
+                }
+                else
+                {
+                    config.EnableLeftAltVoicePad = false;
+                    try { config.Save(); } catch { }
+                    suppressUiEvents = true;
+                    chkVoicePad.Checked = false;
+                    suppressUiEvents = false;
+                    AppendLog("WARN", "开启语音输入法交互增强失败（可能被安全软件拦截，错误码: " + errCode + "）");
+                    if (showUserFeedback)
+                    {
+                        ShowHint("语音输入法交互增强开启失败（可能被安全软件拦截）", true);
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private void OnPollMsChanged(object sender, EventArgs e)
@@ -1160,10 +1277,12 @@ namespace CitrixSyncClipboard
             }
 
             RunMode nextMode = rbHost.Checked ? RunMode.Host : RunMode.Citrix;
+            bool nextVoicePad = chkVoicePad.Checked;
             int nextPollMs = AppConfig.ClampPollMs((int)numPollMs.Value);
 
             bool changed = nextMode != config.Mode
                 || !string.Equals(syncPath, config.SyncFile, StringComparison.OrdinalIgnoreCase)
+                || nextVoicePad != config.EnableLeftAltVoicePad
                 || nextPollMs != config.PollMs;
 
             if (!changed)
@@ -1171,27 +1290,37 @@ namespace CitrixSyncClipboard
                 return;
             }
 
+            bool voiceChanged = nextVoicePad != config.EnableLeftAltVoicePad;
+            bool engineChanged = nextMode != config.Mode
+                || !string.Equals(syncPath, config.SyncFile, StringComparison.OrdinalIgnoreCase)
+                || nextPollMs != config.PollMs;
+
             if (nextMode != config.Mode)
             {
                 hasLastSync = false;
             }
             config.Mode = nextMode;
             config.SyncFile = syncPath;
+            config.EnableLeftAltVoicePad = nextVoicePad;
             config.PollMs = nextPollMs;
 
             try
             {
                 config.Save();
-                if (config.Enabled)
+                if (engineChanged)
                 {
-                    engine.Start(config);
+                    if (config.Enabled)
+                    {
+                        engine.Start(config);
+                    }
+                    else
+                    {
+                        engine.Stop(true);
+                    }
                 }
-                else
-                {
-                    engine.Stop(true);
-                }
+                bool customHintShown = SyncVoiceInputPadState(voiceChanged);
                 RefreshRuntimeUi();
-                if (showSuccessHint)
+                if (showSuccessHint && !customHintShown)
                 {
                     ShowHint("设置已自动保存并生效", false);
                 }
@@ -1222,6 +1351,7 @@ namespace CitrixSyncClipboard
             {
                 engine.Stop(false);
             }
+            SyncVoiceInputPadState(false);
             RefreshRuntimeUi();
         }
 
@@ -1706,6 +1836,11 @@ namespace CitrixSyncClipboard
                 configGuardTimer.Stop();
                 configGuardTimer.Dispose();
                 configGuardTimer = null;
+            }
+            if (voiceInputPad != null)
+            {
+                voiceInputPad.Dispose();
+                voiceInputPad = null;
             }
             engine.Dispose();
             if (trayIcon != null)

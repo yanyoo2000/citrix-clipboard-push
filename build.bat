@@ -26,6 +26,7 @@ echo Building executable ...
   "%~dp0src\SyncProtocol.cs" ^
   "%~dp0src\UpdateChecker.cs" ^
   "%~dp0src\SyncEngine.cs" ^
+  "%~dp0src\VoiceInputPad.cs" ^
   "%~dp0src\AboutDialog.cs" ^
   "%~dp0src\AutoStartGuideDialog.cs" ^
   "%~dp0src\MainForm.cs" ^

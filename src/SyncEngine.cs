@@ -54,6 +54,130 @@ namespace CitrixSyncClipboard
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern bool AppendMenu(IntPtr hMenu, uint uFlags, UIntPtr uIDNewItem, string lpNewItem);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const ushort VK_CONTROL = 0x11;
+        private const ushort VK_V = 0x56;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion u;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)]
+            public MOUSEINPUT mi;
+            [FieldOffset(0)]
+            public KEYBDINPUT ki;
+            [FieldOffset(0)]
+            public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
+
+        public static int GetInputStructSize()
+        {
+            return Marshal.SizeOf(typeof(INPUT));
+        }
+
+        public static bool IsCurrentProcessForeground()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero)
+            {
+                return false;
+            }
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            return pid != 0 && (int)pid == System.Diagnostics.Process.GetCurrentProcess().Id;
+        }
+
+        private static INPUT CreateKeyInput(ushort vk, bool keyUp)
+        {
+            INPUT input = new INPUT();
+            input.type = INPUT_KEYBOARD;
+            input.u.ki.wVk = vk;
+            input.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            input.u.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
+            input.u.ki.time = 0;
+            input.u.ki.dwExtraInfo = IntPtr.Zero;
+            return input;
+        }
+
+        /// <summary>
+        /// 使用 Win32 SendInput 模拟 Ctrl+V，将剪贴板中的语音文字自动粘贴到当前前台输入框。
+        /// </summary>
+        public static bool SimulateCtrlV()
+        {
+            int cbSize = Marshal.SizeOf(typeof(INPUT));
+            INPUT[] ctrlDown = new INPUT[] { CreateKeyInput(VK_CONTROL, false) };
+            INPUT[] vDown = new INPUT[] { CreateKeyInput(VK_V, false) };
+            INPUT[] vUp = new INPUT[] { CreateKeyInput(VK_V, true) };
+            INPUT[] ctrlUp = new INPUT[] { CreateKeyInput(VK_CONTROL, true) };
+
+            bool ok = true;
+            if (SendInput(1, ctrlDown, cbSize) != 1)
+            {
+                return false;
+            }
+            try
+            {
+                Thread.Sleep(15);
+                if (SendInput(1, vDown, cbSize) != 1) ok = false;
+                Thread.Sleep(15);
+                if (SendInput(1, vUp, cbSize) != 1) ok = false;
+                Thread.Sleep(10);
+            }
+            finally
+            {
+                if (SendInput(1, ctrlUp, cbSize) != 1) ok = false;
+            }
+            return ok;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct NOTIFYICONIDENTIFIER
         {
@@ -240,6 +364,9 @@ namespace CitrixSyncClipboard
         private PayloadType lastSentType;
         private int lastSentLength = -1;
         private uint lastSentCrc;
+        private int suppressClipboardTextLen = -1;
+        private uint suppressClipboardTextCrc;
+        private long suppressClipboardUntilUtcTicks;
         private byte[] pendingWriteBytes;
         private string pendingWriteSummary;
         private int writerScheduled;
@@ -251,9 +378,11 @@ namespace CitrixSyncClipboard
         private string lastPolledPath;
         private long lastAppliedSeq = -1;
         private bool readErrorShown;
+        private bool suppressAutoPasteOnInitialRead;
 
         public event EventHandler<SyncLogEventArgs> LogEmitted;
         public event EventHandler<string> LastSyncUpdated;
+        public Func<string, bool> ClipboardTextInterceptor;
 
         public SyncEngine(Control ownerControl)
         {
@@ -398,6 +527,7 @@ namespace CitrixSyncClipboard
                 lastPolledPath = config.SyncFile;
             }
             readErrorShown = false;
+            suppressAutoPasteOnInitialRead = (lastAppliedSeq < 0);
 
             stopEvent = new ManualResetEventSlim(false);
             isRunning = true;
@@ -436,6 +566,66 @@ namespace CitrixSyncClipboard
             }
         }
 
+        /// <summary>
+        /// 语音输入增强专用发送通道：发送 VoiceText 报文使接收端自动粘贴，并同步保留到本地剪贴板（不触发二次普通文本重发）。
+        /// </summary>
+        public void SendVoiceText(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+
+            byte[] payload = Encoding.UTF8.GetBytes(text);
+            if (payload.Length > SyncProtocol.MaxPayloadBytes)
+            {
+                EmitLog("WARN", string.Format("语音文本过大（{0}），超过 20 MB 上限，已跳过", FormatBytes(payload.Length)));
+                return;
+            }
+
+            uint crc = SyncProtocol.ComputeCrc32(payload, 0, payload.Length);
+
+            // 提前设置短期抑制指纹，避免随后写本地剪贴板触发 WM_CLIPBOARDUPDATE 覆盖发送普通 Text 包
+            suppressClipboardTextLen = payload.Length;
+            suppressClipboardTextCrc = crc;
+            suppressClipboardUntilUtcTicks = DateTime.UtcNow.AddSeconds(2).Ticks;
+
+            try
+            {
+                Clipboard.SetDataObject(text, true, 5, 40);
+            }
+            catch (Exception ex)
+            {
+                EmitLog("WARN", "语音文字写入本地剪贴板备份失败: " + ex.Message);
+            }
+
+            if (!isRunning || config == null || config.Mode != RunMode.Host)
+            {
+                return;
+            }
+
+            lastSentType = PayloadType.VoiceText;
+            lastSentLength = payload.Length;
+            lastSentCrc = crc;
+
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lastSeq = nowTicks > lastSeq ? nowTicks : lastSeq + 1;
+
+            byte[] packetBytes = SyncProtocol.Encode(PayloadType.VoiceText, lastSeq, payload);
+            string summary = BuildVoiceTextSummary(text, payload.Length);
+
+            lock (writeLock)
+            {
+                pendingWriteBytes = packetBytes;
+                pendingWriteSummary = summary;
+            }
+
+            if (Interlocked.CompareExchange(ref writerScheduled, 1, 0) == 0)
+            {
+                ThreadPool.QueueUserWorkItem(FlushPendingWrite);
+            }
+        }
+
         private void CaptureAndQueueClipboard()
         {
             PayloadType type;
@@ -459,6 +649,24 @@ namespace CitrixSyncClipboard
             }
 
             uint crc = SyncProtocol.ComputeCrc32(payload, 0, payload.Length);
+            if (type == PayloadType.Text &&
+                DateTime.UtcNow.Ticks <= suppressClipboardUntilUtcTicks &&
+                payload.Length == suppressClipboardTextLen &&
+                crc == suppressClipboardTextCrc)
+            {
+                suppressClipboardUntilUtcTicks = 0;
+                return;
+            }
+
+            if (type == PayloadType.Text && ClipboardTextInterceptor != null)
+            {
+                string clipText = Encoding.UTF8.GetString(payload);
+                if (ClipboardTextInterceptor(clipText))
+                {
+                    return;
+                }
+            }
+
             if (type == lastSentType &&
                 payload.Length == lastSentLength &&
                 crc == lastSentCrc &&
@@ -840,6 +1048,7 @@ namespace CitrixSyncClipboard
 
             if (notFound)
             {
+                suppressAutoPasteOnInitialRead = false;
                 if (!readErrorShown)
                 {
                     EmitLog("WARN", "等待同步文件出现: " + config.SyncFile);
@@ -850,6 +1059,7 @@ namespace CitrixSyncClipboard
 
             if (unchanged)
             {
+                suppressAutoPasteOnInitialRead = false;
                 if (readErrorShown)
                 {
                     EmitLog("INFO", "已恢复读取同步文件");
@@ -874,13 +1084,16 @@ namespace CitrixSyncClipboard
                 readErrorShown = false;
             }
 
+            bool isInitialRead = suppressAutoPasteOnInitialRead;
+            suppressAutoPasteOnInitialRead = false;
+
             if (packet.Type == PayloadType.Init)
             {
                 lastAppliedSeq = packet.Seq;
                 return;
             }
 
-            ApplyPacketToClipboard(packet);
+            ApplyPacketToClipboard(packet, isInitialRead);
         }
 
         private static int ReadExact(FileStream fs, byte[] buffer, int offset, int count)
@@ -926,7 +1139,7 @@ namespace CitrixSyncClipboard
             }
         }
 
-        private void ApplyPacketToClipboard(SyncPacket packet)
+        private void ApplyPacketToClipboard(SyncPacket packet, bool isInitialRead)
         {
             if (uiControl.IsDisposed || !uiControl.IsHandleCreated)
             {
@@ -993,11 +1206,13 @@ namespace CitrixSyncClipboard
             {
                 try
                 {
-                    if (packet.Type == PayloadType.Text)
+                    if (packet.Type == PayloadType.Text || packet.Type == PayloadType.VoiceText)
                     {
                         string text = Encoding.UTF8.GetString(packet.Payload);
                         Clipboard.SetDataObject(text, true, 5, 40);
-                        summary = BuildTextSummary(text, packet.Payload.Length);
+                        summary = packet.Type == PayloadType.VoiceText
+                            ? BuildVoiceTextSummary(text, packet.Payload.Length)
+                            : BuildTextSummary(text, packet.Payload.Length);
                     }
                     else if (packet.Type == PayloadType.ImagePng)
                     {
@@ -1040,7 +1255,36 @@ namespace CitrixSyncClipboard
             }
 
             lastAppliedSeq = packet.Seq;
-            EmitLog("INFO", "已同步到剪贴板 <- " + summary);
+
+            if (packet.Type == PayloadType.VoiceText)
+            {
+                if (isInitialRead)
+                {
+                    EmitLog("INFO", "已同步到剪贴板 <- " + summary + "（启动时已有记录，跳过自动粘贴）");
+                }
+                else if (NativeMethods.IsCurrentProcessForeground())
+                {
+                    EmitLog("INFO", "已同步到剪贴板 <- " + summary + "（当前聚焦本程序窗口，跳过自动粘贴）");
+                }
+                else
+                {
+                    // 稍等剪贴板句柄释放后再模拟 Ctrl+V，确保目标输入框能顺利读取剪贴板
+                    Thread.Sleep(35);
+                    if (NativeMethods.SimulateCtrlV())
+                    {
+                        EmitLog("INFO", "已同步并自动粘贴 <- " + summary);
+                    }
+                    else
+                    {
+                        EmitLog("WARN", "已同步到剪贴板 <- " + summary + "（自动粘贴失败，请手动按 Ctrl+V）");
+                    }
+                }
+            }
+            else
+            {
+                EmitLog("INFO", "已同步到剪贴板 <- " + summary);
+            }
+
             NotifyLastSync("最近接收：" + DateTime.Now.ToString("HH:mm:ss") + " | " + summary);
         }
 
@@ -1087,6 +1331,16 @@ namespace CitrixSyncClipboard
                 singleLine = singleLine.Substring(0, 55) + "...";
             }
             return string.Format("文本 ({0}): {1}", FormatBytes(byteCount), singleLine);
+        }
+
+        private static string BuildVoiceTextSummary(string text, int byteCount)
+        {
+            string singleLine = text.Replace("\r", "").Replace("\n", "\\n");
+            if (singleLine.Length > 55)
+            {
+                singleLine = singleLine.Substring(0, 55) + "...";
+            }
+            return string.Format("语音文本 ({0}): {1}", FormatBytes(byteCount), singleLine);
         }
 
         public static string FormatBytes(int bytes)

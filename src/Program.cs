@@ -213,6 +213,28 @@ namespace CitrixSyncClipboard
                     return 1;
                 }
 
+                // 4.5 语音增强文本协议与 SendInput 结构体 32/64 位对齐校验
+                string sampleVoice = "请帮我把这段语音直接粘贴进云桌面输入框。";
+                byte[] encodedVoice = SyncProtocol.Encode(PayloadType.VoiceText, 1004, Encoding.UTF8.GetBytes(sampleVoice));
+                SyncEngine.WritePacketAtomically(testFile, encodedVoice);
+                SyncPacket decodedVoice;
+                if (!SyncProtocol.TryDecode(SyncEngine.ReadAllBytesShared(testFile), out decodedVoice, out err) ||
+                    decodedVoice.Type != PayloadType.VoiceText ||
+                    decodedVoice.Seq != 1004 ||
+                    Encoding.UTF8.GetString(decodedVoice.Payload) != sampleVoice)
+                {
+                    Console.WriteLine("FAIL: voice text decode mismatch: " + err);
+                    return 1;
+                }
+
+                int expectedInputSize = IntPtr.Size == 8 ? 40 : 28;
+                int actualInputSize = NativeMethods.GetInputStructSize();
+                if (actualInputSize != expectedInputSize)
+                {
+                    Console.WriteLine("FAIL: SendInput INPUT struct size mismatch: expected=" + expectedInputSize + ", actual=" + actualInputSize);
+                    return 1;
+                }
+
                 // 5. 版本比较与 GitHub Release JSON 解析校验
                 if (UpdateChecker.CompareVersions("v1.10.0", "1.2.0") <= 0 ||
                     UpdateChecker.CompareVersions("v1.0.0", "1.0.0") != 0 ||
@@ -242,7 +264,7 @@ namespace CitrixSyncClipboard
                     return 1;
                 }
 
-                Console.WriteLine("PASS: all self-tests succeeded (text, image PNG, file list, atomic replace, CRC/truncation guard, path mapping, update parser)");
+                Console.WriteLine("PASS: all self-tests succeeded (text, voice text, SendInput struct size, image PNG, file list, atomic replace, CRC/truncation guard, path mapping, update parser)");
                 return 0;
             }
             catch (Exception ex)

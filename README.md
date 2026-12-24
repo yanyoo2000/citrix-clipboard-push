@@ -58,6 +58,7 @@ citrix-clipboard-push/
 │   ├── AboutDialog.cs           # 「关于与使用指南」弹窗、手动检查更新与新版提示横幅
 │   ├── AutoStartGuideDialog.cs  # 低权限沙箱下的两步开机自启引导窗
 │   ├── SyncEngine.cs            # Win32 剪贴板监听、文本/图片/文件读写与低延迟轮询引擎
+│   ├── VoiceInputPad.cs         # 长按左 Alt 亚克力语音输入浮窗（仅聚焦云桌面触发，自动传入并粘贴）
 │   ├── SyncProtocol.cs          # .cscb 信封协议（24 字节头 + CRC32）、配置与自启封装
 │   ├── UpdateChecker.cs         # 版本比对与 GitHub Releases 检查（支持系统代理与防限流回退）
 │   └── app.ico                  # 多尺寸高清应用图标（16~256 px）
